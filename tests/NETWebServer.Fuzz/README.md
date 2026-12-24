@@ -1,0 +1,19 @@
+# Fuzzing
+
+A small coverage-guided fuzzer. SharpFuzz adds coverage counters to a copy of the parser assemblies; the loop in `Program.cs` changes inputs, keeps those that reach new code, and stops at the first failure.
+
+| Target | Checks |
+|---|---|
+| `http1-head` | Same answer as the oracle in `Http1Oracle.cs`, whole and in random pieces |
+| `http1-chunked` | The same, for chunked bodies |
+| `config` | Parses or refuses with a position, writes back the same bytes, and finishes quickly |
+
+Run it with `tools/build/fuzz.ps1` or `fuzz.sh`:
+
+```text
+fuzz.ps1 -Target http1-head -Minutes 60
+```
+
+- `corpus/<target>/` holds the starting inputs, one file each.
+- A failing input is written to `artifacts/<system>/fuzz/<target>/failures/`. Add it to the parser's unit tests with the fix.
+- An input that takes longer than two seconds counts as a hang.

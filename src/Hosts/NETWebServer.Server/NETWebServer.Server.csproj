@@ -14,5 +14,8 @@
     <ProjectReference Include="../../Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
   </ItemGroup>
 </Project>

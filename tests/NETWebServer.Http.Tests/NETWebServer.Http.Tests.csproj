@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+  </ItemGroup>
+</Project>

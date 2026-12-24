@@ -1,0 +1,46 @@
+using System.Net.Sockets;
+
+namespace NETWebServer.Net;
+
+/// <summary>The outcome of one network operation. Zero bytes without an error means the client finished sending.</summary>
+public readonly record struct IoResult(int Bytes, SocketError Error)
+{
+    public bool Ok => Error == SocketError.Success;
+}
+
+/// <summary>
+/// A byte stream to one client. One operation may be in progress at a time;
+/// <see cref="Close"/> and <see cref="Abort"/> may be called at any moment from any thread.
+/// </summary>
+public abstract class Transport : IDisposable
+{
+    public ClientAddress Client { get; protected init; }
+
+    public ClientAddress Local { get; protected init; }
+
+    /// <summary>Waits until data has arrived or the client has closed, without holding a buffer.</summary>
+    public abstract ValueTask<IoResult> WaitForDataAsync();
+
+    public abstract ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer);
+
+    /// <summary>May send less than everything; the caller continues with the rest.</summary>
+    public abstract ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data);
+
+    /// <summary>Tells the client that nothing more will be sent. Data can still be received.</summary>
+    public abstract void ShutdownSend();
+
+    /// <summary>Closes normally and ends any operation in progress with an error.</summary>
+    public abstract void Close();
+
+    /// <summary>Resets the connection, dropping unsent data, and ends any operation in progress with an error.</summary>
+    public abstract void Abort();
+
+    /// <summary>Closes and frees everything. Call it only when no operation is in progress.</summary>
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected abstract void Dispose(bool disposing);
+}

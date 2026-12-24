@@ -1,0 +1,947 @@
+using System.Runtime.CompilerServices;
+using NETWebServer.Core;
+using NETWebServer.Logging;
+using NETWebServer.Net;
+using NETWebServer.Protocols.Http1;
+
+namespace NETWebServer.Http.Server;
+
+/// <summary>
+/// Serves the requests of one HTTP/1.x connection, one after another. All reading and writing
+/// happens in turns on this one flow; only closing and timeouts come from other threads.
+/// </summary>
+internal sealed class Http1Connection : Connection, ITimeoutHandler
+{
+    /// <summary>An unread body up to this size is read and dropped, so that the connection can be kept.</summary>
+    private const int MaxDrainBytes = 64 * 1024;
+
+    /// <summary>A body must arrive at this average rate, after the first timeout period. Kestrel uses the same rate.</summary>
+    private const int MinBodyBytesPerSecond = 240;
+
+    /// <summary>
+    /// Large responses are sent in pieces, because the send timeout covers one piece. This size
+    /// and the default 30 seconds allow clients as slow as 35 kbit/s.
+    /// </summary>
+    private const int MaxSendBytes = 128 * 1024;
+
+    private const long LingerMs = 5000;
+
+    private const int Active = 0;
+    private const int Idle = 1;
+    private const int Closed = 2;
+
+    private readonly Http1Endpoint _endpoint;
+    private readonly Transport _transport;
+    private readonly TimerNode _timer;
+    private int _state = Active;
+    private volatile bool _closing;
+    private volatile bool _timedOut;
+
+    // Received bytes that are not used yet are at _start.._end.
+    private BufferLease _input;
+    private int _start;
+    private int _end;
+
+    private BufferLease _output;
+    private int _outputLength;
+    private long _sendTimeoutMs;
+
+    public Http1Connection(Http1Endpoint endpoint, Transport transport)
+    {
+        _endpoint = endpoint;
+        _transport = transport;
+        _timer = new TimerNode(this);
+        _sendTimeoutMs = endpoint.Settings.DefaultServer.Root.SendTimeoutMs;
+    }
+
+    public override void CloseWhenIdle()
+    {
+        _closing = true;
+        CloseIfIdle();
+    }
+
+    public override bool CloseIfIdle()
+    {
+        if (Interlocked.CompareExchange(ref _state, Closed, Idle) != Idle)
+        {
+            return false;
+        }
+
+        _transport.Close();
+        return true;
+    }
+
+    public override void Abort() => _transport.Abort();
+
+    void ITimeoutHandler.OnTimeout()
+    {
+        if (!CloseIfIdle())
+        {
+            _timedOut = true;
+            _transport.Abort();
+        }
+    }
+
+    protected override async Task RunAsync()
+    {
+        Http1Exchange? exchange = null;
+        int requests = 0;
+        try
+        {
+            while (true)
+            {
+                bool pipelined = _start < _end;
+                if (!pipelined)
+                {
+                    // Every request waits here for its flush and its first bytes. Both waits are part of
+                    // this method, whose state exists once per connection. Calling FlushAsync and
+                    // FillAsync would take a pooled state for each request, and the pool can run empty.
+                    int length = _outputLength;
+                    if (length > 0)
+                    {
+                        IoResult flushed = await BeginFlush().ConfigureAwait(false);
+                        TimerWheel.Cancel(_timer);
+                        if (!flushed.Ok || flushed.Bytes <= 0
+                            || (flushed.Bytes < length && !await SendAsync(_output.Memory[flushed.Bytes..length]).ConfigureAwait(false)))
+                        {
+                            return;
+                        }
+                    }
+
+                    // Hold no memory while waiting for the next request.
+                    ReturnBuffers();
+                    if (!BeginIdle(requests))
+                    {
+                        return;
+                    }
+
+                    IoResult ready = await _transport.WaitForDataAsync().ConfigureAwait(false);
+                    if (!EndIdle() || !ready.Ok || !PrepareFill())
+                    {
+                        return;
+                    }
+
+                    IoResult received = await _transport.ReceiveAsync(_input.Memory[_end..]).ConfigureAwait(false);
+                    if (!Filled(received))
+                    {
+                        return;
+                    }
+                }
+
+                requests++;
+                exchange = _endpoint.Exchanges.Rent();
+                exchange.Begin(this, _transport, Id, requests, pipelined);
+                exchange.Server = _endpoint.Settings.DefaultServer;
+                ParseStatus status = await ReadHeadAsync(exchange).ConfigureAwait(false);
+                if (status == ParseStatus.NeedMore)
+                {
+                    LogUnfinishedHead(exchange);
+                    return;
+                }
+
+                bool keep = status == ParseStatus.Done
+                    ? await ServeAsync(exchange, requests).ConfigureAwait(false)
+                    : await RejectAsync(exchange, exchange.Parser.Error).ConfigureAwait(false);
+                bool bodyDone = exchange.BodyDone && status == ParseStatus.Done;
+                ReturnExchange(ref exchange);
+                if (!keep)
+                {
+                    if (await FlushAsync().ConfigureAwait(false) && !(bodyDone && _start == _end))
+                    {
+                        await LingerAsync().ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            // An error here must cost one connection, never the server.
+            _endpoint.Log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a connection failed because of an error in the server", e);
+            _transport.Abort();
+        }
+        finally
+        {
+            _endpoint.Timers.Remove(_timer);
+            if (exchange is not null)
+            {
+                ReturnExchange(ref exchange);
+            }
+
+            _transport.Dispose();
+            ReturnBuffers();
+        }
+    }
+
+    // --- Requests ---
+
+    /// <summary>Reads until the head is complete or refused. <see cref="ParseStatus.NeedMore"/> means the client is gone or too slow.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ParseStatus> ReadHeadAsync(Http1Exchange exchange)
+    {
+        ServerSettings server = exchange.Server;
+        bool timed = false;
+        while (true)
+        {
+            ParseStatus status = exchange.Parse(_input.Memory[_start.._end], server.MaxHeadBytes);
+            if (status != ParseStatus.NeedMore)
+            {
+                if (timed)
+                {
+                    TimerWheel.Cancel(_timer);
+                }
+
+                _start += exchange.Parser.Consumed;
+                return status;
+            }
+
+            if (!timed)
+            {
+                // One deadline for the whole head. Sending single bytes does not move it.
+                timed = true;
+                _endpoint.Timers.Schedule(_timer, server.HeaderTimeoutMs);
+
+                // Answers to earlier pipelined requests must not wait for this one.
+                if (_outputLength > 0 && !await FlushKeepingTimerAsync(server.HeaderTimeoutMs).ConfigureAwait(false))
+                {
+                    return ParseStatus.NeedMore;
+                }
+            }
+
+            if (!MakeRoom() || !await FillAsync().ConfigureAwait(false))
+            {
+                return ParseStatus.NeedMore;
+            }
+        }
+    }
+
+    /// <summary>Handles one accepted request. Returns whether the connection can be used again.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> ServeAsync(Http1Exchange exchange, int requests)
+    {
+        exchange.HeadDone();
+        exchange.Server = _endpoint.Settings.FindServer(exchange.Host);
+        exchange.KeepAlive = exchange.Parser.KeepAlive
+            && requests < exchange.Server.KeepAliveRequests
+            && exchange.Server.KeepAliveTimeoutMs > 0
+            && !_closing;
+
+        if (exchange.Parser.TargetIsHttps && !exchange.IsSecure)
+        {
+            return await RejectAsync(exchange, Http1Error.InvalidTarget).ConfigureAwait(false);
+        }
+
+        // If this fails the response is cut short. Only closing the connection tells the client.
+        bool sent = await _endpoint.Pipeline.RunAsync(exchange).ConfigureAwait(false)
+            && await CompleteResponseAsync(exchange).ConfigureAwait(false);
+        if (!sent)
+        {
+            _endpoint.Pipeline.Log(exchange);
+            _transport.Abort();
+            return false;
+        }
+
+        if (exchange.KeepAlive && !exchange.BodyDone)
+        {
+            exchange.KeepAlive = await DrainBodyAsync(exchange).ConfigureAwait(false);
+        }
+
+        _endpoint.Pipeline.Log(exchange);
+        return exchange.KeepAlive;
+    }
+
+    /// <summary>Answers a request that broke the protocol. The connection is closed afterwards.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> RejectAsync(Http1Exchange exchange, Http1Error error)
+    {
+        if (_endpoint.Log.IsEnabled(LogLevel.Info))
+        {
+            _endpoint.Log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {_transport.Client} sent an invalid request: {error}");
+        }
+
+        exchange.KeepAlive = false;
+        exchange.Location = exchange.Server.Root;
+        ErrorPages.Set(exchange, error.StatusCode());
+        await CompleteResponseAsync(exchange).ConfigureAwait(false);
+        _endpoint.Pipeline.Log(exchange);
+        return false;
+    }
+
+    private void LogUnfinishedHead(Http1Exchange exchange)
+    {
+        // As in nginx: a client that connects and sends nothing is not worth a log entry.
+        if (exchange.Parser.Started && _timedOut)
+        {
+            exchange.Status = 408;
+            _endpoint.Pipeline.Log(exchange);
+        }
+    }
+
+    private void ReturnExchange(ref Http1Exchange? exchange)
+    {
+        exchange!.HeadLease.Return();
+        exchange.HeadLease = default;
+        exchange.Release();
+        _endpoint.Exchanges.Return(exchange);
+        exchange = null;
+    }
+
+    // --- Request body ---
+
+    internal ValueTask<int> ReadBodyAsync(Http1Exchange exchange, Memory<byte> buffer)
+    {
+        if (buffer.IsEmpty)
+        {
+            throw new ArgumentException("The buffer is empty.", nameof(buffer));
+        }
+
+        return exchange.BodyDone ? new ValueTask<int>(0) : ReadBodySlowAsync(exchange, buffer);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReadBodySlowAsync(Http1Exchange exchange, Memory<byte> buffer)
+    {
+        if (exchange.OwesContinue)
+        {
+            exchange.OwesContinue = false;
+            if (_start == _end && !exchange.HasStarted)
+            {
+                if (!await ReserveOutputAsync(25).ConfigureAwait(false))
+                {
+                    throw ClientGone();
+                }
+
+                Queue("HTTP/1.1 100 Continue\r\n\r\n"u8);
+                if (!await FlushAsync().ConfigureAwait(false))
+                {
+                    throw ClientGone();
+                }
+            }
+        }
+
+        return exchange.Parser.IsChunked
+            ? await ReadChunkedAsync(exchange, buffer).ConfigureAwait(false)
+            : await ReadKnownLengthAsync(exchange, buffer).ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReadKnownLengthAsync(Http1Exchange exchange, Memory<byte> buffer)
+    {
+        // Never read past the end of this body: what follows is the next request.
+        int wanted = (int)Math.Min(buffer.Length, exchange.BodyRemaining);
+        int count = Math.Min(wanted, _end - _start);
+        if (count > 0)
+        {
+            _input.Memory.Slice(_start, count).CopyTo(buffer);
+            _start += count;
+        }
+        else
+        {
+            count = await ReceiveBodyAsync(exchange, buffer[..wanted]).ConfigureAwait(false);
+        }
+
+        exchange.BodyReceived += count;
+        exchange.BodyRemaining -= count;
+        exchange.BodyDone = exchange.BodyRemaining == 0;
+        return count;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReadChunkedAsync(Http1Exchange exchange, Memory<byte> buffer)
+    {
+        while (true)
+        {
+            // Looking at no more than the buffer can hold means that any data found will fit.
+            ReadOnlyMemory<byte> available = _input.Memory.Slice(_start, Math.Min(_end - _start, buffer.Length));
+            ChunkStatus status = exchange.Chunks.Read(available.Span, out int consumed, out Range data);
+            _start += consumed;
+            switch (status)
+            {
+                case ChunkStatus.Data:
+                    ReadOnlyMemory<byte> found = available[data];
+                    exchange.BodyReceived += found.Length;
+                    if (exchange.BodyReceived > exchange.Location.MaxBodyBytes)
+                    {
+                        throw new HttpFailure(413, "the request body is too large");
+                    }
+
+                    found.CopyTo(buffer);
+                    return found.Length;
+
+                case ChunkStatus.Done:
+                    exchange.BodyDone = true;
+                    return 0;
+
+                case ChunkStatus.Error:
+                    // Where the next request starts is unknown now, so the connection must not be kept.
+                    exchange.KeepAlive = false;
+                    throw new HttpFailure(400, $"invalid chunked body: {exchange.Chunks.Error}");
+            }
+
+            if (_start == _end)
+            {
+                MoveInputAwayFromHead(exchange);
+                _end = await ReceiveBodyAsync(exchange, _input.Memory).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Starts a new input buffer, because the old one holds the head, which is needed until the end.</summary>
+    private void MoveInputAwayFromHead(Http1Exchange exchange)
+    {
+        if (exchange.HeadLease.IsEmpty)
+        {
+            if (!_endpoint.Buffers.TryRent(BufferSize.Medium, out BufferLease lease))
+            {
+                throw new HttpFailure(503, "the memory budget is used up");
+            }
+
+            exchange.HeadLease = _input;
+            _input = lease;
+        }
+
+        _start = 0;
+        _end = 0;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReceiveBodyAsync(Http1Exchange exchange, Memory<byte> buffer)
+    {
+        if (exchange.BodyStartedAt == 0)
+        {
+            exchange.BodyStartedAt = Environment.TickCount64;
+
+            // The client may wait for answers to earlier requests before it sends this body.
+            if (!await FlushAsync().ConfigureAwait(false))
+            {
+                exchange.KeepAlive = false;
+                throw ClientGone();
+            }
+        }
+
+        ValueTask<IoResult> pending = _transport.ReceiveAsync(buffer);
+        IoResult result;
+        if (pending.IsCompleted)
+        {
+            result = await pending.ConfigureAwait(false);
+        }
+        else
+        {
+            // Two limits: the wait for the next bytes, and an average rate for the whole body.
+            // Without the second, one byte every few seconds would keep the request open for days.
+            long timeout = exchange.Location.BodyTimeoutMs;
+            long elapsed = Environment.TickCount64 - exchange.BodyStartedAt;
+            long allowed = timeout + exchange.BodyReceived * 1000 / MinBodyBytesPerSecond - elapsed;
+            _endpoint.Timers.Schedule(_timer, Math.Clamp(allowed, 0, timeout));
+            result = await pending.ConfigureAwait(false);
+            TimerWheel.Cancel(_timer);
+        }
+
+        if (result.Bytes > 0 && result.Ok)
+        {
+            return result.Bytes;
+        }
+
+        exchange.KeepAlive = false;
+        throw _timedOut ? new HttpFailure(408, "the request body arrived too slowly") : ClientGone();
+    }
+
+    /// <summary>Reads and drops the rest of a small body. Returns whether the next request can be read.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> DrainBodyAsync(Http1Exchange exchange)
+    {
+        if (exchange.OwesContinue || exchange.BodyRemaining > MaxDrainBytes || !_endpoint.Buffers.TryRent(BufferSize.Medium, out BufferLease lease))
+        {
+            return false;
+        }
+
+        try
+        {
+            // The client may wait for the response before it sends the rest.
+            if (!await FlushAsync().ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            int total = 0;
+            while (total <= MaxDrainBytes)
+            {
+                int count = await ReadBodyAsync(exchange, lease.Memory).ConfigureAwait(false);
+                if (count == 0)
+                {
+                    return true;
+                }
+
+                total += count;
+            }
+
+            return exchange.BodyDone;
+        }
+        catch (HttpFailure)
+        {
+            return false;
+        }
+        finally
+        {
+            lease.Return();
+        }
+    }
+
+    // --- Response ---
+
+    /// <summary>Sends what the handlers left to send. Returns false if the response could not be completed.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> CompleteResponseAsync(Http1Exchange exchange)
+    {
+        if (exchange.HasStarted)
+        {
+            if (exchange.ChunkedResponse)
+            {
+                if (!await ReserveOutputAsync(5).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                Queue("0\r\n\r\n"u8);
+                exchange.CountSent(0, 0, framing: 5);
+                return true;
+            }
+
+            // A short body must not look complete.
+            return !exchange.ResponseHasBody || exchange.ContentLength is null || exchange.BodyBytesSent == exchange.ContentLength;
+        }
+
+        ReadOnlyMemory<byte> body = exchange.Body;
+        exchange.ContentLength ??= body.Length;
+        if (!await WriteHeadAsync(exchange).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (!exchange.ResponseHasBody || body.IsEmpty)
+        {
+            return true;
+        }
+
+        exchange.CountSent(0, body.Length);
+        return await SendOrQueueAsync(body).ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    internal async ValueTask WriteAsync(Http1Exchange exchange, ReadOnlyMemory<byte> data)
+    {
+        if (!exchange.HasStarted)
+        {
+            if (exchange.Status == 0)
+            {
+                exchange.Status = 200;
+            }
+
+            if (!await WriteHeadAsync(exchange).ConfigureAwait(false))
+            {
+                throw ClientGone();
+            }
+        }
+
+        if (exchange.ResponseHasBody && !data.IsEmpty)
+        {
+            if (exchange.ContentLength is { } declared && exchange.BodyBytesSent + data.Length > declared)
+            {
+                throw new InvalidOperationException("The response body is longer than its declared length.");
+            }
+
+            int framing = 0;
+            if (exchange.ChunkedResponse)
+            {
+                if (!await ReserveOutputAsync(20).ConfigureAwait(false))
+                {
+                    throw ClientGone();
+                }
+
+                framing = QueueChunkSize(data.Length) + 2;
+            }
+
+            exchange.CountSent(0, data.Length, framing);
+            if (!await SendOrQueueAsync(data).ConfigureAwait(false))
+            {
+                throw ClientGone();
+            }
+
+            if (exchange.ChunkedResponse)
+            {
+                if (!await ReserveOutputAsync(2).ConfigureAwait(false))
+                {
+                    throw ClientGone();
+                }
+
+                Queue("\r\n"u8);
+            }
+        }
+
+        // A handler that writes in pieces wants each piece to arrive.
+        if (!await FlushAsync().ConfigureAwait(false))
+        {
+            throw ClientGone();
+        }
+    }
+
+    private ValueTask<bool> WriteHeadAsync(Http1Exchange exchange)
+    {
+        DecideFraming(exchange);
+        int needed = StatusLine.MaxLength + exchange.ResponseHeaders.Length + exchange.ContentType.Length + 256;
+        if (TryReserveOutput(needed))
+        {
+            QueueHead(exchange);
+            return new ValueTask<bool>(true);
+        }
+
+        return FlushThenWriteHeadAsync(exchange, needed);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushThenWriteHeadAsync(Http1Exchange exchange, int needed)
+    {
+        if (!await ReserveOutputAsync(needed).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        QueueHead(exchange);
+        return true;
+    }
+
+    private void DecideFraming(Http1Exchange exchange)
+    {
+        // The client is still waiting to send a body that nobody asked for, or has more of it
+        // than is worth reading. The connection cannot be used again.
+        if (!exchange.BodyDone && (exchange.OwesContinue || exchange.BodyRemaining > MaxDrainBytes))
+        {
+            exchange.KeepAlive = false;
+        }
+
+        if (_closing)
+        {
+            exchange.KeepAlive = false;
+        }
+
+        if (exchange.ResponseHasBody && exchange.ContentLength is null)
+        {
+            // HTTP/1.0 clients do not know chunks. Closing marks the end of the body.
+            exchange.ChunkedResponse = exchange.Parser.MinorVersion == 1;
+            exchange.KeepAlive &= exchange.ChunkedResponse;
+        }
+    }
+
+    private void QueueHead(Http1Exchange exchange)
+    {
+        var writer = new ByteWriter(_output.Span[_outputLength..]);
+        Span<byte> line = stackalloc byte[StatusLine.MaxLength];
+        writer.Append(line[..StatusLine.Write(line, exchange.Status)]);
+        LocationSettings location = exchange.Location ?? exchange.Server.Root;
+        _sendTimeoutMs = location.SendTimeoutMs;
+        ServerTokens tokens = location.ServerTokens;
+        if (tokens != ServerTokens.None)
+        {
+            writer.Append(tokens == ServerTokens.On ? _endpoint.ServerHeader : "Server: NETWebServer\r\n"u8);
+        }
+
+        writer.Append(_endpoint.Date.Bytes);
+        if (!exchange.ContentType.IsEmpty)
+        {
+            writer.Append("Content-Type: "u8);
+            writer.Append(exchange.ContentType.Span);
+            writer.Append("\r\n"u8);
+        }
+
+        if (exchange.ChunkedResponse)
+        {
+            writer.Append("Transfer-Encoding: chunked\r\n"u8);
+        }
+        else if (exchange.ContentLength is { } length && exchange.Status is not (204 or 304))
+        {
+            writer.Append("Content-Length: "u8);
+            writer.Append(length);
+            writer.Append("\r\n"u8);
+        }
+
+        if (!exchange.KeepAlive)
+        {
+            writer.Append("Connection: close\r\n"u8);
+        }
+        else if (exchange.Parser.MinorVersion == 0)
+        {
+            writer.Append("Connection: keep-alive\r\n"u8);
+        }
+
+        writer.Append(exchange.ResponseHeaders);
+        writer.Append("\r\n"u8);
+        if (writer.Truncated)
+        {
+            // Never send a head that was cut off: the rest of the stream would be misread.
+            throw new InvalidOperationException("The response head does not fit its buffer.");
+        }
+
+        _outputLength += writer.Length;
+        exchange.MarkStarted();
+        exchange.CountSent(writer.Length, 0);
+    }
+
+    // --- Output buffer ---
+
+    private void Queue(ReadOnlySpan<byte> bytes)
+    {
+        bytes.CopyTo(_output.Span[_outputLength..]);
+        _outputLength += bytes.Length;
+    }
+
+    private int QueueChunkSize(int size)
+    {
+        var writer = new ByteWriter(_output.Span[_outputLength..]);
+        writer.AppendFormatted(size, "x");
+        writer.Append("\r\n"u8);
+        _outputLength += writer.Length;
+        return writer.Length;
+    }
+
+    private bool TryReserveOutput(int bytes)
+    {
+        if (_output.IsEmpty)
+        {
+            BufferSize size = bytes <= BufferPool.SmallBytes ? BufferSize.Small
+                : bytes <= BufferPool.MediumBytes ? BufferSize.Medium
+                : BufferSize.Large;
+            return _endpoint.Buffers.TryRent(size, out _output) && bytes <= _output.Length;
+        }
+
+        return bytes <= _output.Length - _outputLength;
+    }
+
+    /// <summary>Makes room in the output buffer. Returns false if the client is gone or memory is used up.</summary>
+    private ValueTask<bool> ReserveOutputAsync(int bytes) =>
+        TryReserveOutput(bytes) ? new ValueTask<bool>(true) : FlushThenReserveAsync(bytes);
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushThenReserveAsync(int bytes)
+    {
+        if (!await FlushAsync().ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (TryReserveOutput(bytes))
+        {
+            return true;
+        }
+
+        // Empty but too small: take a larger one.
+        _output.Return();
+        _output = default;
+        return TryReserveOutput(bytes);
+    }
+
+    /// <summary>Small data joins the output buffer; large data is sent from where it is, without copying.</summary>
+    private ValueTask<bool> SendOrQueueAsync(ReadOnlyMemory<byte> data)
+    {
+        if (TryReserveOutput(data.Length))
+        {
+            Queue(data.Span);
+            return new ValueTask<bool>(true);
+        }
+
+        return FlushThenSendAsync(data);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushThenSendAsync(ReadOnlyMemory<byte> data)
+    {
+        // Filling the buffer first lets the head and the start of the body share a packet.
+        int fill = _output.IsEmpty ? 0 : _output.Length - _outputLength;
+        if (fill > 0)
+        {
+            Queue(data.Span[..fill]);
+            data = data[fill..];
+        }
+
+        return await FlushAsync().ConfigureAwait(false) && await SendAsync(data).ConfigureAwait(false);
+    }
+
+    private ValueTask<bool> FlushAsync()
+    {
+        if (_outputLength == 0)
+        {
+            return new ValueTask<bool>(true);
+        }
+
+        int length = _outputLength;
+        _outputLength = 0;
+        return SendAsync(_output.Memory[..length]);
+    }
+
+    /// <summary>Starts sending the output buffer. The caller stops the timer and handles a partial send.</summary>
+    private ValueTask<IoResult> BeginFlush()
+    {
+        ValueTask<IoResult> pending = _transport.SendAsync(_output.Memory[.._outputLength]);
+        _outputLength = 0;
+        if (!pending.IsCompleted)
+        {
+            _endpoint.Timers.Schedule(_timer, _sendTimeoutMs);
+        }
+
+        return pending;
+    }
+
+    /// <summary>Flushes while the head timer is running. Sending uses the same timer, so it is set again after.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FlushKeepingTimerAsync(long headerTimeoutMs)
+    {
+        bool sent = await FlushAsync().ConfigureAwait(false);
+        _endpoint.Timers.Schedule(_timer, headerTimeoutMs);
+        return sent;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> SendAsync(ReadOnlyMemory<byte> data)
+    {
+        while (!data.IsEmpty)
+        {
+            ValueTask<IoResult> pending = _transport.SendAsync(data[..Math.Min(data.Length, MaxSendBytes)]);
+            IoResult result;
+            if (pending.IsCompleted)
+            {
+                result = await pending.ConfigureAwait(false);
+            }
+            else
+            {
+                _endpoint.Timers.Schedule(_timer, _sendTimeoutMs);
+                result = await pending.ConfigureAwait(false);
+                TimerWheel.Cancel(_timer);
+            }
+
+            if (!result.Ok || result.Bytes <= 0)
+            {
+                return false;
+            }
+
+            data = data[result.Bytes..];
+        }
+
+        return true;
+    }
+
+    // --- Input buffer ---
+
+    /// <summary>Receives into the free part of the input buffer. Returns false if the client closed or failed.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> FillAsync() =>
+        PrepareFill() && Filled(await _transport.ReceiveAsync(_input.Memory[_end..]).ConfigureAwait(false));
+
+    private bool PrepareFill()
+    {
+        if (_input.IsEmpty && !_endpoint.Buffers.TryRent(BufferSize.Small, out _input))
+        {
+            _endpoint.Log.Write(LogLevel.Error, LogEvent.ConnectionRefusedMemory, "the memory budget is used up; closing a connection");
+            return false;
+        }
+
+        return true;
+    }
+
+    private bool Filled(IoResult result)
+    {
+        if (!result.Ok || result.Bytes == 0)
+        {
+            return false;
+        }
+
+        _end += result.Bytes;
+        return true;
+    }
+
+    /// <summary>Makes sure there is space to receive more of a head.</summary>
+    private bool MakeRoom()
+    {
+        if (_end < _input.Length)
+        {
+            return true;
+        }
+
+        int length = _end - _start;
+        if (_start > 0)
+        {
+            _input.Memory[_start.._end].CopyTo(_input.Memory);
+        }
+        else
+        {
+            BufferSize next = _input.Length == BufferPool.SmallBytes ? BufferSize.Medium : BufferSize.Large;
+            if (_input.Length == BufferPool.LargeBytes || !_endpoint.Buffers.TryRent(next, out BufferLease larger))
+            {
+                return false;
+            }
+
+            _input.Memory[.._end].CopyTo(larger.Memory);
+            _input.Return();
+            _input = larger;
+        }
+
+        _start = 0;
+        _end = length;
+        return true;
+    }
+
+    private void ReturnBuffers()
+    {
+        _input.Return();
+        _input = default;
+        _start = 0;
+        _end = 0;
+        _output.Return();
+        _output = default;
+        _outputLength = 0;
+    }
+
+    // --- Waiting and closing ---
+
+    private bool BeginIdle(int requests)
+    {
+        ServerSettings server = _endpoint.Settings.DefaultServer;
+        _endpoint.Timers.Schedule(_timer, requests == 0 ? server.HeaderTimeoutMs : server.KeepAliveTimeoutMs);
+        if (Interlocked.CompareExchange(ref _state, Idle, Active) != Active)
+        {
+            return false;
+        }
+
+        // CloseWhenIdle sets the flag first and then looks at the state; this does the reverse, so
+        // a request to close is never missed.
+        return !_closing || !CloseIfIdle();
+    }
+
+    private bool EndIdle()
+    {
+        TimerWheel.Cancel(_timer);
+        return Interlocked.CompareExchange(ref _state, Active, Idle) == Idle;
+    }
+
+    /// <summary>
+    /// Waits for the client to finish before closing. Closing with unread data would reset the
+    /// connection, and the client could lose the response that explains the problem.
+    /// </summary>
+    private async Task LingerAsync()
+    {
+        _transport.ShutdownSend();
+        _endpoint.Timers.Schedule(_timer, LingerMs);
+        if (_input.IsEmpty && !_endpoint.Buffers.TryRent(BufferSize.Small, out _input))
+        {
+            return;
+        }
+
+        IoResult result;
+        do
+        {
+            result = await _transport.ReceiveAsync(_input.Memory).ConfigureAwait(false);
+        }
+        while (result.Ok && result.Bytes > 0);
+    }
+
+    private static HttpFailure ClientGone() => new(400, "the client closed the connection");
+}

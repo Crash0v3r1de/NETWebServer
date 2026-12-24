@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <!-- The oracle is shared with the fuzz target -->
+    <Compile Include="../NETWebServer.Fuzz/Http1Oracle.cs" LinkBase="Oracle" />
+  </ItemGroup>
+</Project>

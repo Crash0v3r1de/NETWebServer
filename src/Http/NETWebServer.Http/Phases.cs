@@ -1,0 +1,35 @@
+namespace NETWebServer.Http;
+
+/// <summary>nginx's request phases, in order. Handlers in one phase run in the order they were added.</summary>
+public enum Phase
+{
+    PostRead,
+    ServerRewrite,
+    FindLocation,
+    Rewrite,
+    PostRewrite,
+    PreAccess,
+    Access,
+    PostAccess,
+    PreContent,
+    Content,
+    Log,
+}
+
+public enum PhaseResult
+{
+    /// <summary>Go on with the next handler.</summary>
+    Next,
+
+    /// <summary>The response is set or was already sent. Skip to the log phase.</summary>
+    Done,
+}
+
+/// <summary>
+/// One step in handling a request. A handler serves many requests at the same time, so it keeps
+/// no state about any of them. It should complete synchronously when it does no I/O.
+/// </summary>
+public interface IPhaseHandler
+{
+    ValueTask<PhaseResult> HandleAsync(HttpExchange exchange);
+}

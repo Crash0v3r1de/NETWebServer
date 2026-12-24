@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Text.RegularExpressions;
 
 namespace NETWebServer.Server.Tests;
 
@@ -46,9 +48,16 @@ public sealed class ProgramTests : IDisposable
     }
 
     [Fact]
-    public async Task Starts_logs_and_stops_cleanly()
+    public async Task Starts_serves_logs_and_stops_cleanly()
     {
-        Configure("error_log logs/error.log notice;\npid run/server.pid;\n");
+        Configure("""
+            error_log logs/error.log notice;
+            pid run/server.pid;
+            http {
+                access_log logs/access.log;
+                server { listen 127.0.0.1:0; location / { return 200 "Hello, World!"; } }
+            }
+            """);
         string log = Path.Combine(_prefix, "logs", "error.log");
         string pid = Path.Combine(_prefix, "run", "server.pid");
         using Process process = ServerProgram.Start("-p", _prefix);
@@ -72,6 +81,14 @@ public sealed class ProgramTests : IDisposable
                 Assert.False(process.HasExited, "a signal ended the program");
             }
 
+            string address = Regex.Match(ReadShared(log), @"listening on (127\.0\.0\.1:\d+)").Groups[1].Value;
+            using (var client = new HttpClient())
+            {
+                using HttpResponseMessage response = await client.GetAsync(new Uri($"http://{address}/a?b"));
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Equal("Hello, World!", await response.Content.ReadAsStringAsync());
+            }
+
             ServerProgram.RequestStop(process);
             Assert.True(process.WaitForExit(10_000), "the program did not stop");
             Assert.Equal(0, process.ExitCode);
@@ -86,6 +103,7 @@ public sealed class ProgramTests : IDisposable
 
         Assert.False(File.Exists(pid));
         Assert.Contains("E1003 stopped", ReadShared(log), StringComparison.Ordinal);
+        Assert.Contains("\"GET /a?b HTTP/1.1\" 200", ReadShared(Path.Combine(_prefix, "logs", "access.log")), StringComparison.Ordinal);
     }
 
     private static string ReadShared(string path)

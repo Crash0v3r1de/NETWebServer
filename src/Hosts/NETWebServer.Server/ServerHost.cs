@@ -1,26 +1,40 @@
+using System.Net.Sockets;
 using NETWebServer.Configuration;
 using NETWebServer.Core;
+using NETWebServer.Http;
+using NETWebServer.Http.Server;
 using NETWebServer.Logging;
+using NETWebServer.Net;
 using NETWebServer.Platform;
 
 namespace NETWebServer.Server;
 
 /// <summary>Starts the server's parts in order, waits for a stop signal, and stops them in reverse.</summary>
-internal sealed class ServerHost : IDisposable
+internal sealed class ServerHost : IDisposable, IListenerEvents
 {
+    private const int MaintenanceSeconds = 10;
+
     private readonly ServerConfig _config;
+    private readonly Signals _signals;
+    private readonly MemoryBudget _budget;
     private readonly LogPump _logs;
     private readonly ErrorLog _log;
+    private readonly Dictionary<string, LogChannel> _accessLogs = [];
     private readonly TimerWheel _timers;
+    private readonly BufferPool _buffers;
     private readonly ServiceNotifier _service = new();
-    private readonly Signals _signals;
+    private readonly List<Listener> _listeners = [];
+    private ConnectionTable? _connections;
+    private int _seconds;
+    private long _reportedDrops;
 
     private ServerHost(ServerConfig config, Signals signals, LogOutput errorOutput)
     {
-        _signals = signals;
         _config = config;
-        Budget = new MemoryBudget(config.Main.MemoryBudget!.Value);
-        _logs = new LogPump(Budget);
+        _signals = signals;
+        _budget = new MemoryBudget(config.Main.MemoryBudget!.Value);
+        _buffers = new BufferPool(_budget);
+        _logs = new LogPump(_budget);
         LogChannel channel = _logs.Open(errorOutput, LogOverflow.Drop, immediate: true);
         _log = new ErrorLog(channel, config.Main.ErrorLogLevel, fallback: Console.Error.Write);
         _logs.OnWriteFailed = (failed, e) =>
@@ -36,17 +50,16 @@ internal sealed class ServerHost : IDisposable
             }
         };
         _timers = new TimerWheel(onError: e => _log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a timer failed", e));
-        _timers.EverySecond(_log.ReportSuppressed);
     }
-
-    private MemoryBudget Budget { get; }
 
     public static int Run(ServerConfig config, Signals signals)
     {
         LogOutput output;
         try
         {
-            output = config.Main.LogToConsole ? new ConsoleLogOutput() : new FileLogOutput(DefaultLog(config));
+            output = config.Main.LogToConsole
+                ? new ConsoleLogOutput()
+                : OpenFile(config.Main.ErrorLogPath ?? config.Result.Document.ResolvePath(Path.Combine("logs", "error.log")), config);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -64,11 +77,27 @@ internal sealed class ServerHost : IDisposable
         _logs.Dispose();
     }
 
-    private static string DefaultLog(ServerConfig config)
+    void IListenerEvents.Refused(ClientAddress client, Refusal reason)
     {
-        string path = config.Main.ErrorLogPath ?? config.Result.Document.ResolvePath(Path.Combine("logs", "error.log"));
+        (LogEvent id, string text) = reason switch
+        {
+            Refusal.TotalLimit => (LogEvent.ConnectionRefusedLimit, "worker_connections is reached"),
+            Refusal.ClientLimit => (LogEvent.ConnectionRefusedLimit, "connections_per_client is reached"),
+            _ => (LogEvent.ConnectionRefusedMemory, "the memory budget is nearly used up"),
+        };
+        if (_log.IsEnabled(LogLevel.Warning))
+        {
+            _log.Write(LogLevel.Warning, id, $"refused a connection from {client.ToIPAddress()}: {text}");
+        }
+    }
+
+    void IListenerEvents.AcceptFailed(Exception error) =>
+        _log.Write(LogLevel.Error, LogEvent.AcceptFailed, "cannot accept a connection", error);
+
+    private static FileLogOutput OpenFile(string path, ServerConfig config)
+    {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        return path;
+        return new FileLogOutput(path, config.Main.LogRotation);
     }
 
     private int Run()
@@ -86,30 +115,123 @@ internal sealed class ServerHost : IDisposable
         }
 
         CheckPlatform();
-
         try
         {
-            if (!WritePidFile())
+            if (!StartHttp() || !WritePidFile())
             {
                 return 1;
             }
 
+            _timers.EverySecond(OnSecond);
             _log.Write(LogLevel.Notice, LogEvent.Started, "started");
             _service.Ready();
-            _signals.Run(Reload, _logs.Reopen);
+            _signals.Run(Reload, ReopenLogs);
             _service.Stopping();
-            _log.Write(LogLevel.Notice, LogEvent.Stopping, "stopping");
+            _log.Write(LogLevel.Notice, LogEvent.Stopping, $"stopping, {_connections?.Count ?? 0} connections are open");
             return 0;
         }
         finally
         {
+            _listeners.ForEach(l => l.Dispose());
+            _connections?.CloseAllAsync(_config.Main.ShutdownTimeout!.Value).Wait();
             DeletePidFile();
             _log.Write(LogLevel.Notice, LogEvent.Stopped, "stopped");
         }
     }
 
+    private bool StartHttp()
+    {
+        HttpConfig? http;
+        try
+        {
+            http = _config.BuildHttp(OpenAccessLog, []);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return StartFailed($"cannot open an access log: {e.Message}");
+        }
+
+        if (http is null)
+        {
+            return true;
+        }
+
+        _connections = new ConnectionTable(_budget, _config.Main.Connections!.Value, http.ConnectionsPerClient);
+        var pipeline = new RequestPipeline(_log);
+        foreach (HttpListenerSettings settings in http.Listeners)
+        {
+            var endpoint = new Http1Endpoint(settings, pipeline, _buffers, _timers, _log, Program.Version.Split('+')[0]);
+            try
+            {
+                _listeners.Add(new Listener(settings.Address, settings.Backlog, _connections, endpoint.Create, this));
+            }
+            catch (SocketException e)
+            {
+                _log.Write(LogLevel.Emergency, LogEvent.ListenFailed, $"cannot listen on {settings.Address}: {e.Message}");
+                return StartFailed($"cannot listen on {settings.Address}: {e.Message}");
+            }
+        }
+
+        // Every address is open before the first connection is accepted, so a failed start serves nobody.
+        foreach (Listener listener in _listeners)
+        {
+            listener.Start();
+            _log.Write(LogLevel.Notice, LogEvent.Listening, $"listening on {listener.Address}");
+        }
+
+        return true;
+    }
+
+    private bool StartFailed(string message)
+    {
+        Console.Error.WriteLine($"netwebserver: [emerg] {message}");
+        return false;
+    }
+
+    private AccessLog OpenAccessLog(AccessLogSpec spec)
+    {
+        if (!_accessLogs.TryGetValue(spec.Path, out LogChannel? channel))
+        {
+            int stripes = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+            channel = _logs.Open(OpenFile(spec.Path, _config), spec.Overflow, stripes);
+            _accessLogs.Add(spec.Path, channel);
+        }
+
+        return new AccessLog(spec.Format, channel);
+    }
+
     private void Reload() => _log.Write(
         LogLevel.Warning, LogEvent.None, "reload is not available in this version; the configuration was not changed");
+
+    private void ReopenLogs()
+    {
+        _logs.Reopen();
+        _log.Write(LogLevel.Notice, LogEvent.LogsReopened, "log files reopened");
+    }
+
+    /// <summary>Runs once per second on the timer thread.</summary>
+    private void OnSecond()
+    {
+        _log.ReportSuppressed();
+        long drops = _accessLogs.Values.Sum(l => l.Dropped);
+        if (drops > _reportedDrops)
+        {
+            _log.Write(LogLevel.Error, LogEvent.LogEntriesDropped, $"{drops - _reportedDrops} access log entries were dropped because the disk is too slow");
+            _reportedDrops = drops;
+        }
+
+        MemoryPressure pressure = _budget.Pressure;
+        if (pressure != MemoryPressure.Normal)
+        {
+            int closed = _connections?.CloseIdle(Math.Max(100, _connections.Count / 10)) ?? 0;
+            _log.Write(LogLevel.Warning, LogEvent.ConnectionRefusedMemory, $"memory is short ({_budget.Used >> 20} MB used); closed {closed} waiting connections");
+        }
+
+        if (++_seconds % MaintenanceSeconds == 0 || pressure != MemoryPressure.Normal)
+        {
+            _buffers.Trim();
+        }
+    }
 
     private void CheckPlatform()
     {
@@ -152,7 +274,7 @@ internal sealed class ServerHost : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             _log.Write(LogLevel.Emergency, LogEvent.None, $"cannot write the pid file \"{path}\"", e);
-            return false;
+            return StartFailed($"cannot write the pid file \"{path}\": {e.Message}");
         }
     }
 

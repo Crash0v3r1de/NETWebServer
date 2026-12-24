@@ -16,6 +16,11 @@
     <NwsLayer Include="NETWebServer.Server" Layer="7" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(NwsArea)' == 'src'">
+    <!-- Its HttpMethod clashes with ours, and the server has its own HTTP client code -->
+    <Using Remove="System.Net.Http" />
+  </ItemGroup>
+
   <Target Name="NwsCheckLayers" BeforeTargets="CoreCompile;ResolveProjectReferences" Condition="'$(NwsArea)' == 'src'">
     <ItemGroup>
       <_NwsRef Include="@(ProjectReference->'%(Filename)')" />

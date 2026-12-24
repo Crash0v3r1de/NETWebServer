@@ -17,7 +17,9 @@ public sealed class LogPump : IDisposable
 {
     private const int BatchDelayMs = 100;
 
-    private readonly List<LogChannel> _channels = [];
+    // Replaced as a whole on every change, so reading it needs no lock and no copy.
+    private readonly Lock _channelsLock = new();
+    private volatile LogChannel[] _channels = [];
     private readonly AutoResetEvent _hasData = new(false);
     private readonly ManualResetEventSlim _urgent = new(false);
     private readonly Thread _thread;
@@ -42,9 +44,9 @@ public sealed class LogPump : IDisposable
     public LogChannel Open(LogOutput output, LogOverflow overflow, int stripes = 1, bool immediate = false)
     {
         var channel = new LogChannel(this, output, overflow, stripes, immediate, _budget);
-        lock (_channels)
+        lock (_channelsLock)
         {
-            _channels.Add(channel);
+            _channels = [.. _channels, channel];
         }
 
         return channel;
@@ -54,12 +56,15 @@ public sealed class LogPump : IDisposable
     public void Close(LogChannel channel)
     {
         ArgumentNullException.ThrowIfNull(channel);
-        lock (_channels)
+        lock (_channelsLock)
         {
-            if (!_channels.Remove(channel))
+            LogChannel[] others = [.. _channels.Where(c => c != channel)];
+            if (others.Length == _channels.Length)
             {
                 return;
             }
+
+            _channels = others;
         }
 
         channel.Finish();
@@ -68,7 +73,7 @@ public sealed class LogPump : IDisposable
     /// <summary>Reopens every log file.</summary>
     public void Reopen()
     {
-        foreach (LogChannel channel in Snapshot())
+        foreach (LogChannel channel in _channels)
         {
             channel.RequestReopen();
         }
@@ -91,7 +96,7 @@ public sealed class LogPump : IDisposable
             _thread.Join();
         }
 
-        foreach (LogChannel channel in Snapshot())
+        foreach (LogChannel channel in _channels)
         {
             Close(channel);
         }
@@ -111,14 +116,6 @@ public sealed class LogPump : IDisposable
 
     internal void Failed(LogChannel channel, Exception error) => OnWriteFailed?.Invoke(channel, error);
 
-    private LogChannel[] Snapshot()
-    {
-        lock (_channels)
-        {
-            return [.. _channels];
-        }
-    }
-
     private void Run()
     {
         // The thread sleeps while nothing is logged, so an idle server does no work.
@@ -127,7 +124,7 @@ public sealed class LogPump : IDisposable
             _hasData.WaitOne();
             _urgent.Wait(BatchDelayMs);
             _urgent.Reset();
-            foreach (LogChannel channel in Snapshot())
+            foreach (LogChannel channel in _channels)
             {
                 channel.Drain();
             }

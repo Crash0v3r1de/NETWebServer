@@ -1,4 +1,5 @@
 using NETWebServer.Configuration;
+using NETWebServer.Http;
 
 namespace NETWebServer.Server;
 
@@ -36,6 +37,19 @@ internal sealed class ServerConfig
         }
 
         problems = result.Errors;
-        return result.Ok ? new ServerConfig(result) : null;
+        if (!result.Ok)
+        {
+            return null;
+        }
+
+        var config = new ServerConfig(result);
+        var errors = new List<ConfigProblem>();
+        config.BuildHttp(_ => null, errors);
+        problems = errors;
+        return errors.Count == 0 ? config : null;
     }
+
+    /// <summary>Builds the request settings. Call it once more to open the logs when the server really starts.</summary>
+    public HttpConfig? BuildHttp(Func<AccessLogSpec, AccessLog?> openLog, List<ConfigProblem> errors) =>
+        HttpConfig.Build(Result, Features.Http, openLog, errors);
 }

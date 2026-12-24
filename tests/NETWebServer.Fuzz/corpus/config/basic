@@ -1,0 +1,4 @@
+# c
+http {
+  server { listen 80; return 200 "a \"b\" ${c}"; }
+}
