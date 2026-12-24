@@ -7,6 +7,7 @@ public enum MemoryUse
     Connections,
     Logging,
     Store,
+    Compression,
 }
 
 /// <summary>How close the process is to its memory budget.</summary>

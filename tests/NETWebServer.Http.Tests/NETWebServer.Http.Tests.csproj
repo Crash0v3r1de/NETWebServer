@@ -6,5 +6,6 @@
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
   </ItemGroup>
 </Project>

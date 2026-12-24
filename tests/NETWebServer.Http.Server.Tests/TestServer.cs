@@ -2,21 +2,23 @@ using System.Net.Sockets;
 using System.Text;
 using NETWebServer.Configuration;
 using NETWebServer.Core;
+using NETWebServer.Http.Rewrite;
 using NETWebServer.Logging;
 using NETWebServer.Net;
 
 namespace NETWebServer.Http.Server.Tests;
 
-/// <summary>The real server parts in this process, with extra handlers for tests.</summary>
+/// <summary>The real server parts in this process, with the given features or else with handlers for tests.</summary>
 internal sealed class TestServer : IAsyncDisposable, IListenerEvents
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("nws-test-").FullName;
     private readonly LogPump _logs = new();
     private readonly TimerWheel _timers = new(tickMs: 20);
     private readonly MemoryLog _accessLog;
+    private readonly HttpConfig _config;
     private readonly MemoryLog _errorLog = new(keep: true);
 
-    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true)
+    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null)
     {
         _accessLog = new MemoryLog(keepAccessLog);
         string path = Path.Combine(_directory, "test.conf");
@@ -26,27 +28,30 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 access_log access.log test;
                 keepalive_timeout 5s;
                 {{httpSettings}}
-                server { listen 127.0.0.1:0; {{serverSettings}} location = /hello { return 200 "Hello, World!"; } }
+                server { listen 127.0.0.1:0; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
-        IHttpFeature[] features = [new ReturnFeature(), new TestFeature()];
+        IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [new TestFeature()]];
         ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
         var problems = new List<ConfigProblem>(result.Errors);
         LogChannel access = _logs.Open(_accessLog, LogOverflow.Wait, immediate: true);
-        HttpConfig config = HttpConfig.Build(result, features, spec => new AccessLog(spec.Format, access), problems)!;
+        HttpConfig config = _config = HttpConfig.Build(result, features, spec => new AccessLog(spec.Format, access), problems)!;
         Assert.Empty(problems);
 
         Budget = new MemoryBudget(256 << 20);
         Buffers = new BufferPool(Budget);
         Connections = new ConnectionTable(Budget, 10_000, 0);
         var log = new ErrorLog(_logs.Open(_errorLog, LogOverflow.Wait, immediate: true), LogLevel.Info);
-        Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Buffers, _timers, log, "1.0");
+        Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Buffers, Budget, _timers, log, "1.0");
         if (listen)
         {
             Listener = new Listener(config.Listeners[0].Address, 100, Connections, Endpoint.Create, this);
             Listener.Start();
         }
     }
+
+    /// <summary>A directory that is deleted at the end. Settings can name it as DIR.</summary>
+    public string Folder => _directory;
 
     public MemoryBudget Budget { get; }
 
@@ -94,6 +99,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         await Connections.CloseAllAsync(TimeSpan.FromSeconds(5));
         _timers.Dispose();
         _logs.Dispose();
+        _config.Dispose();
         Directory.Delete(_directory, true);
         Assert.Equal(0, Connections.Count);
         Assert.Equal(0, Buffers.Rented);

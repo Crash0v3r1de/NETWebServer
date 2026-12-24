@@ -119,7 +119,7 @@ internal sealed class KestrelExchange : HttpExchange
         return count;
     }
 
-    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> data)
+    protected override async ValueTask SendAsync(ReadOnlyMemory<byte> data)
     {
         Start();
         FlushResult result = await _writer!.WriteAsync(data).ConfigureAwait(false);

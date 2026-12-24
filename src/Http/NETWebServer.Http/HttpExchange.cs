@@ -25,11 +25,36 @@ public abstract class HttpExchange
     /// <summary>The most bytes a response's own headers may use. With the server's headers they fit one 32 KB buffer.</summary>
     public const int MaxResponseHeaderBytes = 28 * 1024;
 
+    /// <summary>The groups <c>$1</c> to <c>$9</c>.</summary>
+    public const int MaxCaptures = 9;
+
+    /// <summary>The most memory for values that directives work out for one request.</summary>
+    public const int MaxStoredBytes = 64 * 1024;
+
+    /// <summary>nginx's limit for internal redirects and rewrites of one request.</summary>
+    private const int MaxRedirects = 10;
+
+    private const int MaxVariableDepth = 16;
+
     private byte[] _path = [];
+    private byte[] _otherPath = [];
     private byte[] _headers = new byte[512];
     private int _headerLength;
     private int _pathLength;
     private bool _pathIsRaw;
+    private ReadOnlyMemory<byte> _query;
+    private bool _queryIsRaw = true;
+
+    // Values that directives work out for this request, one after another. Older memory stays valid
+    // when the array is replaced by a larger one.
+    private byte[] _stored = [];
+    private int _storedLength;
+    private readonly (int Start, int Length)[] _captures = new (int, int)[MaxCaptures];
+    private int _captureCount;
+    private (int Start, int Length)[] _variables = [];
+    private int _variableDepth;
+    private int _redirects;
+    private readonly List<IRequestCleanup> _cleanups = [];
     private UInt128 _requestId;
 
     // --- Request ---
@@ -89,10 +114,21 @@ public abstract class HttpExchange
     {
         get
         {
+            if (!_queryIsRaw)
+            {
+                return _query.Span;
+            }
+
             int mark = PathAndQuery.IndexOf((byte)'?');
             return mark < 0 ? default : PathAndQuery[(mark + 1)..];
         }
     }
+
+    /// <summary>Whether the path was changed by a rewrite or an internal redirect.</summary>
+    public bool IsInternal { get; private set; }
+
+    /// <summary>The named location that an internal redirect chose, until it is entered.</summary>
+    public string? NamedLocation { get; internal set; }
 
     /// <summary>A random number for finding one request in several logs.</summary>
     public UInt128 RequestId
@@ -114,6 +150,9 @@ public abstract class HttpExchange
 
     public LocationSettings Location { get; set; } = null!;
 
+    /// <summary>What handlers may use besides the request itself.</summary>
+    public HttpServices Services { get; protected set; } = null!;
+
     private ReadOnlySpan<byte> RawPath
     {
         get
@@ -134,7 +173,212 @@ public abstract class HttpExchange
     /// <exception cref="HttpFailure">The body is malformed, too large or did not arrive in time.</exception>
     public abstract ValueTask<int> ReadBodyAsync(Memory<byte> buffer);
 
+    // --- Values and redirects ---
+
+    /// <summary>Continues with another path in the same server, and forgets the prepared response.</summary>
+    /// <param name="path">The new path, decoded. It is normalised here, whatever it was made from.</param>
+    /// <param name="query">The new query. It must stay unchanged until the request ends.</param>
+    /// <returns>What the handler returns.</returns>
+    public PhaseResult Redirect(ReadOnlySpan<byte> path, ReadOnlyMemory<byte> query)
+    {
+        Rewrite(path, query);
+        ClearResponse();
+        return PhaseResult.Restart;
+    }
+
+    /// <summary>Continues in a named location with the same path, and forgets the prepared response.</summary>
+    public PhaseResult RedirectTo(string namedLocation)
+    {
+        CountRedirect();
+        ClearResponse();
+        NamedLocation = namedLocation;
+        return PhaseResult.Restart;
+    }
+
+    /// <summary>Changes the path and query.</summary>
+    public void Rewrite(ReadOnlySpan<byte> path, ReadOnlyMemory<byte> query)
+    {
+        CountRedirect();
+
+        // Into the other array, because the source may be the current path.
+        if (_otherPath.Length < path.Length)
+        {
+            _otherPath = new byte[Math.Max(path.Length, 256)];
+        }
+
+        byte[] target = _otherPath;
+        if (!PathNormalizer.TryNormalizeDecoded(path, target, out int length))
+        {
+            throw new HttpFailure(400, "a rewritten path is not valid");
+        }
+
+        _otherPath = _path;
+        _path = target;
+        _pathLength = length;
+        _pathIsRaw = false;
+        SetQuery(query);
+    }
+
+    public void SetQuery(ReadOnlyMemory<byte> query)
+    {
+        if (!query.IsEmpty && query.Span.ContainsAnyInRange((byte)0, (byte)0x20))
+        {
+            throw new HttpFailure(400, "a rewritten query is not valid");
+        }
+
+        _query = query;
+        _queryIsRaw = false;
+    }
+
+    /// <summary>The query as memory that stays valid until the request ends.</summary>
+    public ReadOnlyMemory<byte> KeepQuery() => _queryIsRaw ? Store(Query) : _query;
+
+    /// <summary>Copies bytes to memory that stays valid until the request ends.</summary>
+    public ReadOnlyMemory<byte> Store(ReadOnlySpan<byte> value)
+    {
+        EnsureStored(value.Length);
+        value.CopyTo(_stored.AsSpan(_storedLength));
+        var result = new ReadOnlyMemory<byte>(_stored, _storedLength, value.Length);
+        _storedLength += value.Length;
+        return result;
+    }
+
+    /// <summary>Sets a variable that was declared with <see cref="HttpVariables.Declare"/>.</summary>
+    public void SetVariable(int index, ReadOnlySpan<byte> value)
+    {
+        if (index >= _variables.Length)
+        {
+            Array.Resize(ref _variables, Math.Max(Server.VariableCount, index + 1));
+        }
+
+        ReadOnlyMemory<byte> kept = Store(value);
+
+        // One is added so that an entry of zeros means "not set".
+        _variables[index] = (_storedLength - kept.Length + 1, kept.Length);
+    }
+
+    /// <summary>Remembers work that must happen when the request has ended, however it ends.</summary>
+    public void AddCleanup(IRequestCleanup cleanup) => _cleanups.Add(cleanup);
+
+    internal bool WriteVariable(int index, ref ByteWriter writer)
+    {
+        if (index >= _variables.Length || _variables[index].Start == 0)
+        {
+            return false;
+        }
+
+        writer.Append(_stored.AsSpan(_variables[index].Start - 1, _variables[index].Length));
+        return true;
+    }
+
+    internal bool WriteCapture(int index, ref ByteWriter writer)
+    {
+        if (index >= _captureCount)
+        {
+            return false;
+        }
+
+        writer.Append(_stored.AsSpan(_captures[index].Start, _captures[index].Length));
+        return true;
+    }
+
+    internal void ClearCaptures() => _captureCount = 0;
+
+    internal void SetCapture(int index, ReadOnlySpan<byte> value)
+    {
+        Store(value);
+        _captures[index] = (_storedLength - value.Length, value.Length);
+        _captureCount = index + 1;
+    }
+
+    internal bool EnterVariable() => ++_variableDepth <= MaxVariableDepth;
+
+    internal void LeaveVariable() => _variableDepth--;
+
+    internal ReadOnlyMemory<byte> Store(ValueTemplate template, UriEscaping escaping)
+    {
+        // Not directly into the free part: a variable may store values itself while it is worked
+        // out, as a map does with the groups of its regular expression.
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(MaxStoredBytes);
+        try
+        {
+            var writer = new ByteWriter(buffer);
+            template.Write(this, ref writer, escaping);
+            return writer.Truncated ? throw TooMuchStored() : Store(writer.Written);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>An error page is fetched with GET, whatever the request was.</summary>
+    internal void UseGet() => Method = Method == HttpMethod.Head ? HttpMethod.Head : HttpMethod.Get;
+
+    private void EnsureStored(int free)
+    {
+        if (_stored.Length - _storedLength >= free)
+        {
+            return;
+        }
+
+        if (_storedLength + free > MaxStoredBytes)
+        {
+            throw TooMuchStored();
+        }
+
+        // Not Array.Resize on the old memory: values that were handed out keep pointing to it.
+        byte[] larger = new byte[Math.Min(Math.Max(_storedLength + free, _stored.Length * 2), MaxStoredBytes)];
+        _stored.AsSpan(0, _storedLength).CopyTo(larger);
+        _stored = larger;
+    }
+
+    private static HttpFailure TooMuchStored() => new(500, "the values worked out for a request are too large");
+
+    private void CountRedirect()
+    {
+        if (++_redirects > MaxRedirects)
+        {
+            throw new HttpFailure(500, "too many internal redirects");
+        }
+
+        IsInternal = true;
+    }
+
     // --- Response ---
+
+    /// <summary>When the content last changed, in seconds since 1970. It adds a header and answers conditional requests.</summary>
+    public long? LastModified { get; set; }
+
+    /// <summary>The entity tag with its quotes, or empty. It adds a header and answers conditional requests.</summary>
+    public ReadOnlyMemory<byte> ETag { get; set; }
+
+    /// <summary>Set this when the handler can send any part of the content.</summary>
+    public bool AcceptsRanges { get; set; }
+
+    /// <summary>The first byte to send. It is not zero only after a range was asked for and <see cref="AcceptsRanges"/> is set.</summary>
+    public long RangeStart { get; internal set; }
+
+    /// <summary>Changes the body while it is sent, for example compresses it.</summary>
+    public IBodyEncoder? Encoder { get; set; }
+
+    /// <summary>Whether the response is one of the pages in <see cref="ErrorPages"/>.</summary>
+    public bool IsBuiltInPage { get; internal set; }
+
+    /// <summary>Whether an <c>error_page</c> is being used, which happens once per request.</summary>
+    internal bool InErrorPage { get; set; }
+
+    /// <summary>Whether a handler or filter has already failed for this request.</summary>
+    internal bool FailedOnce { get; set; }
+
+    /// <summary>The status to answer with, whatever the handler sets. Zero means none.</summary>
+    internal int StatusOverride { get; set; }
+
+    /// <summary>Whether the connection is closed without an answer, as <c>return 444</c> does.</summary>
+    public bool DropConnection { get; set; }
+
+    /// <summary>Whether <see cref="PrepareHead"/> has run for this response.</summary>
+    protected bool IsHeadPrepared { get; private set; }
 
     public int Status { get; set; }
 
@@ -143,6 +387,9 @@ public abstract class HttpExchange
 
     /// <summary>The body length, when a handler that writes in pieces knows it.</summary>
     public long? ContentLength { get; set; }
+
+    /// <summary>Whether a filter changes the body, so that its length cannot be told in an answer to HEAD.</summary>
+    public bool IsLengthUnknown { get; set; }
 
     /// <summary>The complete body, for responses that are already in memory.</summary>
     public ReadOnlyMemory<byte> Body { get; private set; }
@@ -206,12 +453,33 @@ public abstract class HttpExchange
         _headerLength = needed;
     }
 
+    /// <summary>Takes out every header with this name that a handler added.</summary>
+    public void RemoveHeader(ReadOnlySpan<byte> name)
+    {
+        int position = 0;
+        while (position < _headerLength)
+        {
+            Span<byte> rest = _headers.AsSpan(position, _headerLength - position);
+            int length = rest.IndexOf("\r\n"u8) + 2;
+            if (length > name.Length && rest[name.Length] == ':' && System.Text.Ascii.EqualsIgnoreCase(rest[..name.Length], name))
+            {
+                rest[length..].CopyTo(rest);
+                _headerLength -= length;
+            }
+            else
+            {
+                position += length;
+            }
+        }
+    }
+
     /// <summary>Sets a complete response. The memory must stay unchanged until the request ends.</summary>
     public void SetResponse(int status, ReadOnlyMemory<byte> contentType, ReadOnlyMemory<byte> body)
     {
         Status = status;
         ContentType = contentType;
         Body = body;
+        IsBuiltInPage = false;
     }
 
     /// <summary>Drops the prepared response, so that another can take its place. It must not have started.</summary>
@@ -225,15 +493,118 @@ public abstract class HttpExchange
         Status = 0;
         ContentType = default;
         ContentLength = null;
+        IsLengthUnknown = false;
         Body = default;
         _headerLength = 0;
+        LastModified = null;
+        ETag = default;
+        AcceptsRanges = false;
+        RangeStart = 0;
+        Encoder?.Dispose();
+        Encoder = null;
+        IsBuiltInPage = false;
+        IsHeadPrepared = false;
     }
+
+    /// <summary>Finds a header that a handler added.</summary>
+    public bool TryGetResponseHeader(ReadOnlySpan<byte> name, out ReadOnlySpan<byte> value)
+    {
+        value = default;
+        if (System.Text.Ascii.EqualsIgnoreCase(name, "content-type"u8))
+        {
+            value = ContentType.Span;
+            return !value.IsEmpty;
+        }
+
+        ReadOnlySpan<byte> rest = ResponseHeaders;
+        while (!rest.IsEmpty)
+        {
+            int end = rest.IndexOf("\r\n"u8);
+            ReadOnlySpan<byte> line = rest[..end];
+            if (line.Length > name.Length && line[name.Length] == ':' && System.Text.Ascii.EqualsIgnoreCase(line[..name.Length], name))
+            {
+                value = line[(name.Length + 2)..];
+                return true;
+            }
+
+            rest = rest[(end + 2)..];
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finishes the status and headers before they are sent: conditional requests, ranges, and what
+    /// features add. A handler that knows its content may call it early, to learn from
+    /// <see cref="ResponseHasBody"/> and <see cref="ContentLength"/> what is left to send.
+    /// </summary>
+    public void PrepareHead()
+    {
+        if (IsHeadPrepared || HasStarted)
+        {
+            return;
+        }
+
+        IsHeadPrepared = true;
+        if (StatusOverride != 0 && Status != StatusOverride)
+        {
+            if (IsBuiltInPage)
+            {
+                ErrorPages.Set(this, StatusOverride);
+                IsHeadPrepared = true;
+            }
+
+            Status = StatusOverride;
+        }
+
+        Conditional.Apply(this);
+        IsHeadPrepared = true;
+        foreach (IHeadFilter filter in Location?.HeadFilters ?? [])
+        {
+            filter.OnHead(this);
+        }
+    }
+
+    /// <summary>Skips every filter, for an answer after a filter itself has failed.</summary>
+    internal void SkipFilters() => IsHeadPrepared = true;
 
     /// <summary>
     /// Sends part of the response body, and the head before the first part. Without a
     /// <see cref="ContentLength"/> the framing is chosen by the protocol. Waits while the client is slow.
     /// </summary>
-    public abstract ValueTask WriteAsync(ReadOnlyMemory<byte> data);
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> data)
+    {
+        if (Status == 0)
+        {
+            Status = 200;
+        }
+
+        PrepareHead();
+        return Encoder is null || !ResponseHasBody ? SendAsync(data) : EncodeAsync(data, last: false);
+    }
+
+    /// <summary>Sends what an encoder still holds. The connection calls it after the handlers.</summary>
+    protected ValueTask FinishEncodingAsync(ReadOnlyMemory<byte> data) => EncodeAsync(data, last: true);
+
+    /// <summary>Sends bytes as they are.</summary>
+    protected abstract ValueTask SendAsync(ReadOnlyMemory<byte> data);
+
+    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask EncodeAsync(ReadOnlyMemory<byte> data, bool last)
+    {
+        do
+        {
+            // Small steps keep the encoded output small enough for the connection's buffer.
+            ReadOnlyMemory<byte> part = data[..Math.Min(data.Length, 16 * 1024)];
+            data = data[part.Length..];
+            ReadOnlyMemory<byte> encoded = Encoder!.Encode(part, last && data.IsEmpty);
+            if (!encoded.IsEmpty)
+            {
+                await SendAsync(encoded).ConfigureAwait(false);
+            }
+        }
+        while (!data.IsEmpty);
+    }
 
     // --- For connection code ---
 
@@ -249,6 +620,19 @@ public abstract class HttpExchange
         BytesSent = 0;
         BodyBytesSent = 0;
         ClearResponse();
+        _query = default;
+        _queryIsRaw = true;
+        _storedLength = 0;
+        _captureCount = 0;
+        Array.Clear(_variables);
+        _variableDepth = 0;
+        _redirects = 0;
+        IsInternal = false;
+        NamedLocation = null;
+        InErrorPage = false;
+        FailedOnce = false;
+        StatusOverride = 0;
+        DropConnection = false;
         _pathLength = 0;
         _pathIsRaw = false;
         _requestId = UInt128.Zero;
@@ -256,9 +640,28 @@ public abstract class HttpExchange
         Location = null!;
     }
 
+    /// <summary>Runs the work that <see cref="AddCleanup"/> collected. Call it once, when the request has ended.</summary>
+    protected void RunCleanups()
+    {
+        foreach (IRequestCleanup cleanup in _cleanups)
+        {
+            cleanup.RequestEnded(this);
+        }
+
+        _cleanups.Clear();
+        Encoder?.Dispose();
+        Encoder = null;
+    }
+
     /// <summary>Call this before the object is pooled, so that one unusual request does not leave it large.</summary>
     protected void TrimBuffers()
     {
+        if (_stored.Length > 4096)
+        {
+            _stored = [];
+            _storedLength = 0;
+        }
+
         if (_headers.Length > 4096)
         {
             _headers = new byte[512];
@@ -269,6 +672,11 @@ public abstract class HttpExchange
         {
             _path = [];
             _pathLength = 0;
+        }
+
+        if (_otherPath.Length > 4096)
+        {
+            _otherPath = [];
         }
     }
 

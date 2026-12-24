@@ -16,7 +16,7 @@ internal sealed class IntegratedApplication(SubjectSettings settings) : IHttpApp
     {
         KestrelExchange exchange = _exchanges.Rent();
         exchange.Begin(contextFeatures);
-        exchange.Server = _engine.Http.FindServer(exchange.Host);
+        exchange.Server = _engine.Http.FindServer(exchange.Host, exchange);
         return exchange;
     }
 

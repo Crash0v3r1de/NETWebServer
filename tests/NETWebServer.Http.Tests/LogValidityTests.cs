@@ -85,6 +85,6 @@ public class LogValidityTests
 
         public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => new(0);
 
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> data) => default;
+        protected override ValueTask SendAsync(ReadOnlyMemory<byte> data) => default;
     }
 }

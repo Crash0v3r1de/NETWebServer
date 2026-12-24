@@ -1,0 +1,181 @@
+using NETWebServer.Configuration;
+
+namespace NETWebServer.Http;
+
+/// <summary>
+/// The variables of one <c>http</c> block: the built-in ones and those that directives such as
+/// <c>set</c> and <c>map</c> add. A variable may be used before the directive that defines it.
+/// </summary>
+public sealed class HttpVariables : IConfigSettings
+{
+    private readonly Dictionary<string, Entry> _entries = [];
+
+    /// <summary>How many variables a request must have room for.</summary>
+    public int Count { get; private set; }
+
+    public static HttpVariables Of(ConfigScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        while (scope.Context != "http" && scope.Outer is not null)
+        {
+            scope = scope.Outer;
+        }
+
+        return scope.Get<HttpVariables>();
+    }
+
+    public void InheritFrom(IConfigSettings? outer)
+    {
+    }
+
+    /// <summary>Uses a variable. If nothing defines it by the end, <see cref="Check"/> reports it.</summary>
+    /// <param name="name">The name without its dollar sign. Case does not matter.</param>
+    /// <param name="location">Where it is used.</param>
+    /// <param name="isPath">Whether the value is part of the decoded path, and so needs escaping in a URL.</param>
+    public VariableGetter Reference(string name, ConfigLocation location, out bool isPath)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        name = name.ToLowerInvariant();
+        isPath = name is "uri" or "document_uri";
+        if (name.Length == 1 && name[0] is >= '1' and <= '9')
+        {
+            isPath = true;
+            int index = name[0] - '1';
+            return (e, ref w) => e.WriteCapture(index, ref w);
+        }
+
+        if (!_entries.TryGetValue(name, out Entry? entry))
+        {
+            if (Variables.Find(name) is { } builtIn)
+            {
+                return builtIn;
+            }
+
+            entry = new Entry(location);
+            _entries.Add(name, entry);
+        }
+
+        return (e, ref w) => entry.Getter!(e, ref w);
+    }
+
+    /// <summary>
+    /// Makes a variable that <see cref="HttpExchange.SetVariable"/> can change, and returns its
+    /// number. Returns null for the name of a built-in variable or one that is computed.
+    /// </summary>
+    public int? Declare(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        name = name.ToLowerInvariant();
+        if (!IsName(name) || (Variables.Find(name) is not null && !_entries.ContainsKey(name)))
+        {
+            return null;
+        }
+
+        if (!_entries.TryGetValue(name, out Entry? entry))
+        {
+            entry = new Entry(default);
+            _entries.Add(name, entry);
+        }
+
+        if (entry.Getter is null)
+        {
+            int index = Count++;
+            entry.Index = index;
+            entry.Getter = (e, ref w) => e.WriteVariable(index, ref w);
+        }
+
+        return entry.Index;
+    }
+
+    /// <summary>Adds a variable that is computed when it is used. Returns false if the name is taken.</summary>
+    public bool Define(string name, VariableGetter getter)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        name = name.ToLowerInvariant();
+        if (!IsName(name) || Variables.Find(name) is not null)
+        {
+            return false;
+        }
+
+        if (!_entries.TryGetValue(name, out Entry? entry))
+        {
+            entry = new Entry(default);
+            _entries.Add(name, entry);
+        }
+
+        if (entry.Getter is not null)
+        {
+            return false;
+        }
+
+        // Two maps may use each other. Without a limit that would end the process.
+        entry.Getter = (e, ref w) =>
+        {
+            if (!e.EnterVariable())
+            {
+                throw new HttpFailure(500, $"variable \"${name}\" is defined by itself");
+            }
+
+            try
+            {
+                return getter(e, ref w);
+            }
+            finally
+            {
+                e.LeaveVariable();
+            }
+        };
+        return true;
+    }
+
+    /// <summary>Reads the name in a parameter such as <c>$name</c>. Reports an error and returns null if there is none.</summary>
+    public static string? NameIn(DirectiveContext context, int arg)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        string text = context.Arg(arg);
+        if (text.StartsWith('$') && IsName(text[1..]))
+        {
+            return text[1..];
+        }
+
+        context.Error(arg, $"invalid variable name \"{text}\"");
+        return null;
+    }
+
+    /// <summary>Declares a variable for each named group.</summary>
+    public int[] DeclareGroups(ByteRegex regex, Action<string> error)
+    {
+        ArgumentNullException.ThrowIfNull(regex);
+        ArgumentNullException.ThrowIfNull(error);
+        return [.. regex.GroupNames.Select(name =>
+        {
+            int? slot = Declare(name);
+            if (slot is null)
+            {
+                error($"\"{name}\" cannot be used as a group name, because the variable already exists");
+            }
+
+            return slot ?? 0;
+        })];
+    }
+
+    internal void Check(List<ConfigProblem> errors)
+    {
+        foreach ((string name, Entry entry) in _entries.Where(e => e.Value.Getter is null))
+        {
+            errors.Add(new ConfigProblem(entry.FirstUse, $"unknown variable \"${name}\""));
+        }
+    }
+
+    private static bool IsName(string name) =>
+        name.Length > 0 && !char.IsAsciiDigit(name[0]) && name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+    private sealed class Entry(ConfigLocation firstUse)
+    {
+        public ConfigLocation FirstUse { get; } = firstUse;
+
+        public VariableGetter? Getter { get; set; }
+
+        public int? Index { get; set; }
+    }
+}

@@ -21,7 +21,7 @@ public enum ServerTokens
 }
 
 /// <summary>An <c>access_log</c> before its file is opened.</summary>
-public sealed record AccessLogSpec(string Path, LogFormat Format, LogOverflow Overflow);
+public sealed record AccessLogSpec(string Path, LogFormat Format, LogOverflow Overflow, ValueTemplate? Condition = null);
 
 /// <summary>One <c>listen</c> directive.</summary>
 public sealed record ListenSpec(IPEndPoint Address, bool IsDefault, int? Backlog, ConfigLocation Location);
@@ -40,7 +40,7 @@ public sealed class HttpCoreSettings : IConfigSettings
     [
         new("http", [ConfigBinder.Main], 0, 0, _ => { }) { Opens = "http" },
         new("server", ["http"], 0, 0, _ => { }) { Opens = "server", Repeatable = true },
-        new("location", ["server"], 1, 2, SetLocation) { Opens = "location", Repeatable = true },
+        new("location", ["server", "location"], 1, 2, SetLocation) { Opens = "location", Repeatable = true },
         new("listen", ["server"], 1, 8, SetListen) { Repeatable = true },
         new("server_name", ["server"], 1, 100, SetServerName) { Repeatable = true },
         new("connections_per_client", ["http"], 1, 1, c => Of(c).ConnectionsPerClient = (int)c.Number(0, 0, 1_000_000)),
@@ -55,15 +55,26 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("server_tokens", All, 1, 1, SetServerTokens),
         new("default_type", All, 1, 1, SetDefaultType),
         new("log_format", ["http"], 2, 64, SetLogFormat) { Repeatable = true },
-        new("access_log", All, 1, 3, SetAccessLog) { Repeatable = true },
+        new("internal", ["location"], 0, 0, c => Of(c).IsInternal = true),
+        new("error_page", All, 2, 64, SetErrorPage) { Repeatable = true },
+        new("access_log", All, 1, 4, SetAccessLog) { Repeatable = true },
     ];
 
     public List<ListenSpec> Listens { get; } = [];
 
-    public List<string> ServerNames { get; } = [];
+    public List<HostName> ServerNames { get; } = [];
 
-    /// <summary>The location's modifier: empty, <c>=</c> or <c>^~</c>.</summary>
+    /// <summary>The location's modifier: empty, <c>=</c>, <c>^~</c>, <c>~</c>, <c>~*</c>, or <c>@</c> for a named location.</summary>
     public string LocationModifier { get; private set; } = "";
+
+    public ByteRegex? LocationRegex { get; private set; }
+
+    public int[] LocationRegexSlots { get; private set; } = [];
+
+    /// <summary>Whether the location is only for internal redirects.</summary>
+    public bool IsInternal { get; private set; }
+
+    internal List<ErrorPageRule> ErrorPages { get; private set; } = [];
 
     public string LocationPath { get; private set; } = "";
 
@@ -106,6 +117,11 @@ public sealed class HttpCoreSettings : IConfigSettings
         MaxHeaders ??= from?.MaxHeaders ?? 100;
         ServerTokens ??= from?.ServerTokens ?? Http.ServerTokens.Off;
         DefaultType ??= from?.DefaultType ?? "text/plain"u8.ToArray();
+        if (ErrorPages.Count == 0 && from is not null)
+        {
+            ErrorPages = from.ErrorPages;
+        }
+
         if (_accessLogs is null && !_accessLogOff && from is not null)
         {
             _accessLogs = from._accessLogs;
@@ -134,7 +150,17 @@ public sealed class HttpCoreSettings : IConfigSettings
             settings.LocationModifier = c.Arg(0);
             if (settings.LocationModifier is "~" or "~*")
             {
-                c.Error("regular expression locations are not supported yet");
+                // On Windows files are found with any case, so a rule about them must ignore case too.
+                bool ignoreCase = settings.LocationModifier == "~*" || OperatingSystem.IsWindows();
+                settings.LocationRegex = ByteRegex.Create(path, ignoreCase, out string? error);
+                if (settings.LocationRegex is null)
+                {
+                    c.Error(1, error!);
+                    return;
+                }
+
+                WarnIfSlow(c, settings.LocationRegex);
+                settings.LocationRegexSlots = HttpVariables.Of(c.Scope).DeclareGroups(settings.LocationRegex, c.Error);
                 return;
             }
 
@@ -143,6 +169,12 @@ public sealed class HttpCoreSettings : IConfigSettings
                 c.Error(0, $"unknown location modifier \"{settings.LocationModifier}\"");
                 return;
             }
+        }
+
+        if (c.ArgCount == 1 && path.StartsWith('@') && path.Length > 1)
+        {
+            settings.LocationModifier = "@";
+            return;
         }
 
         byte[] bytes = Encoding.UTF8.GetBytes(path);
@@ -238,25 +270,84 @@ public sealed class HttpCoreSettings : IConfigSettings
         return true;
     }
 
+    /// <summary>Warns about a pattern whose running time the client could stretch.</summary>
+    public static void WarnIfSlow(DirectiveContext c, ByteRegex regex)
+    {
+        ArgumentNullException.ThrowIfNull(c);
+        ArgumentNullException.ThrowIfNull(regex);
+        if (regex.Backtracks)
+        {
+            c.Warn($"the pattern \"{regex.Pattern}\" uses lookaround, backreferences or atomic groups, so it is slower and stops after 100 ms");
+        }
+    }
+
     private static void SetServerName(DirectiveContext c)
     {
         for (int i = 0; i < c.ArgCount; i++)
         {
-            string name = c.Arg(i).ToLowerInvariant();
-            if (name.StartsWith('~') || name.Contains('*', StringComparison.Ordinal) || name.StartsWith('.'))
+            HostName? name = HostName.Parse(c.Arg(i), out string? error);
+            if (name is null)
             {
-                c.Error(i, "wildcards and regular expressions in \"server_name\" are not supported yet");
+                c.Error(i, error!);
+                continue;
             }
-            else if (name.Length > 0 && name != "_" && (!HttpSyntax.IsHost(Encoding.UTF8.GetBytes(name)) || name.Contains(':', StringComparison.Ordinal)))
+
+            if (name.Regex is not null)
             {
-                c.Error(i, $"invalid server name \"{name}\"");
+                WarnIfSlow(c, name.Regex);
+                name.Slots = HttpVariables.Of(c.Scope).DeclareGroups(name.Regex, c.Error);
+            }
+
+            Of(c).ServerNames.Add(name);
+        }
+    }
+
+    private static void SetErrorPage(DirectiveContext c)
+    {
+        ValueTemplate? target = ValueTemplate.Compile(c, c.ArgCount - 1);
+        int last = c.ArgCount - 1;
+        int? answer = null;
+        if (c.Arg(last - 1).StartsWith('='))
+        {
+            string text = c.Arg(--last);
+            if (text.Length == 1)
+            {
+                answer = 0;
+            }
+            else if (ConfigValue.TryParseDigits(text.AsSpan(1), out long value) && value is >= 200 and <= 599)
+            {
+                answer = (int)value;
             }
             else
             {
-                Of(c).ServerNames.Add(name);
+                c.Error(last, $"invalid status \"{text}\"");
+                return;
             }
         }
+
+        if (last == 0)
+        {
+            c.Error("\"error_page\" needs at least one status");
+        }
+
+        if (target is null)
+        {
+            return;
+        }
+
+        if (target.Prefix.IsEmpty || !(target.Prefix[0] is (byte)'/' or (byte)'@' || IsUrl(target.Prefix)))
+        {
+            c.Error(c.ArgCount - 1, "the page must start with \"/\", \"@\", \"http://\" or \"https://\"");
+            return;
+        }
+
+        for (int i = 0; i < last; i++)
+        {
+            Of(c).ErrorPages.Add(new ErrorPageRule((int)c.Number(i, 400, 599), target, answer));
+        }
     }
+
+    internal static bool IsUrl(ReadOnlySpan<byte> text) => text.StartsWith("http://"u8) || text.StartsWith("https://"u8);
 
     private static void SetHeaderBuffers(DirectiveContext c)
     {
@@ -327,7 +418,8 @@ public sealed class HttpCoreSettings : IConfigSettings
             return;
         }
 
-        LogFormat? format = LogFormat.Compile(string.Concat(c.Directive.Args.Skip(first).Select(a => a.Value)), escaping, out string? error);
+        LogFormat? format = LogFormat.Compile(string.Concat(c.Directive.Args.Skip(first).Select(a => a.Value)), escaping, out string? error,
+            variable => HttpVariables.Of(c.Scope).Reference(variable, c.Directive.Location, out _));
         if (format is null)
         {
             c.Error(first, error!);
@@ -360,10 +452,14 @@ public sealed class HttpCoreSettings : IConfigSettings
 
         string name = "combined";
         LogOverflow overflow = LogOverflow.Drop;
+        ValueTemplate? condition = null;
         for (int i = 1; i < c.ArgCount; i++)
         {
             switch (c.Arg(i))
             {
+                case var test when test.StartsWith("if=", StringComparison.Ordinal):
+                    condition = ValueTemplate.Compile(test[3..], c, i);
+                    break;
                 case "overflow=drop":
                     break;
                 case "overflow=wait":
@@ -393,10 +489,10 @@ public sealed class HttpCoreSettings : IConfigSettings
 
         if (format is null)
         {
-            c.Error(1, $"unknown log format \"{name}\"; \"log_format\" must come before it is used");
+            c.Error($"unknown log format \"{name}\"; \"log_format\" must come before it is used");
             return;
         }
 
-        (settings._accessLogs ??= []).Add(new AccessLogSpec(c.Document.ResolvePath(c.Arg(0)), format, overflow));
+        (settings._accessLogs ??= []).Add(new AccessLogSpec(c.Document.ResolvePath(c.Arg(0)), format, overflow, condition));
     }
 }

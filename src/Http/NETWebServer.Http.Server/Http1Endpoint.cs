@@ -8,12 +8,13 @@ namespace NETWebServer.Http.Server;
 public sealed class Http1Endpoint
 {
     public Http1Endpoint(
-        HttpListenerSettings settings, RequestPipeline pipeline, BufferPool buffers, TimerWheel timers, ErrorLog log, string productVersion)
+        HttpListenerSettings settings, RequestPipeline pipeline, BufferPool buffers, MemoryBudget budget, TimerWheel timers, ErrorLog log, string productVersion)
     {
         ArgumentNullException.ThrowIfNull(settings);
         Settings = settings;
         Pipeline = pipeline;
         Buffers = buffers;
+        Services = new HttpServices(buffers, budget, log);
         Timers = timers;
         Log = log;
         ServerHeader = System.Text.Encoding.ASCII.GetBytes($"Server: NETWebServer/{productVersion}\r\n");
@@ -25,6 +26,8 @@ public sealed class Http1Endpoint
     internal RequestPipeline Pipeline { get; }
 
     internal BufferPool Buffers { get; }
+
+    internal HttpServices Services { get; }
 
     internal TimerWheel Timers { get; }
 

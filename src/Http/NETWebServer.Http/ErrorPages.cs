@@ -25,6 +25,8 @@ public static class ErrorPages
         {
             exchange.SetResponse(status, default, default);
         }
+
+        exchange.IsBuiltInPage = true;
     }
 
     private static byte[] Build(int status)

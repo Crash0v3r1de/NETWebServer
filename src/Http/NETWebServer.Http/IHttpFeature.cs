@@ -10,7 +10,22 @@ public interface IHttpFeature
     /// <summary>Applies inheritance to the feature's own settings.</summary>
     void Inherit(ConfigScope root);
 
-    /// <summary>Adds the feature's handlers for one location.</summary>
+    /// <summary>Called before <see cref="Inherit"/> with the files, for defaults that depend on where they are.</summary>
+    void UseDocument(ConfigDocument document, ConfigScope root)
+    {
+    }
+
+    /// <summary>Adds variables that the feature computes.</summary>
+    void DefineVariables(HttpVariables variables)
+    {
+    }
+
+    /// <summary>Adds handlers that run for every request to a server, before its location is chosen.</summary>
+    void AddServerHandlers(ConfigScope server, HandlerSet handlers)
+    {
+    }
+
+    /// <summary>Adds the feature's handlers and filters for one location.</summary>
     /// <param name="server">The server the location is in.</param>
     /// <param name="location">The location, or the server itself for requests that match no location.</param>
     /// <param name="handlers">Receives the handlers.</param>
@@ -21,6 +36,8 @@ public interface IHttpFeature
 public sealed class HandlerSet
 {
     private readonly List<(Phase Phase, IPhaseHandler Handler)> _handlers = [];
+    private readonly List<(FilterOrder Order, IHeadFilter Filter)> _filters = [];
+    private readonly List<object> _attached = [];
 
     public void Add(Phase phase, IPhaseHandler handler)
     {
@@ -31,6 +48,15 @@ public sealed class HandlerSet
 
         _handlers.Add((phase, handler));
     }
+
+    /// <summary>Settings that variables need later. They are found with <see cref="LocationSettings.Find{T}"/>.</summary>
+    public void Attach(object settings) => _attached.Add(settings);
+
+    internal object[] AttachedToArray() => [.. _attached];
+
+    public void AddFilter(FilterOrder order, IHeadFilter filter) => _filters.Add((order, filter));
+
+    internal IHeadFilter[] FiltersToArray() => [.. _filters.OrderBy(f => f.Order).Select(f => f.Filter)];
 
     // OrderBy is stable, so handlers in one phase keep their order.
     public IPhaseHandler[] ToArray() => [.. _handlers.OrderBy(h => h.Phase).Select(h => h.Handler)];

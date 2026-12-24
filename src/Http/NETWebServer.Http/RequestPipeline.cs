@@ -1,5 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using NETWebServer.Logging;
-using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Http;
 
@@ -15,26 +16,19 @@ public class RequestPipeline(ErrorLog log)
     {
         ArgumentNullException.ThrowIfNull(exchange);
         exchange.Location = exchange.Server.Root;
-        if (exchange.Method == HttpMethod.Connect)
+        if (exchange.Method == Protocols.Http1.HttpMethod.Connect)
         {
             // The server is not a forward proxy.
             ErrorPages.Set(exchange, 405);
-            return new ValueTask<bool>(true);
         }
-
-        // "OPTIONS *" has no path. It is about the server and gets its default location.
-        if (exchange.PathAndQuery.IsEmpty || !exchange.NormalizePath())
+        else if (exchange.PathAndQuery.IsEmpty)
         {
-            ErrorPages.Set(exchange, exchange.PathAndQuery.IsEmpty ? 405 : 400);
-            return new ValueTask<bool>(true);
+            // "OPTIONS *" has no path. It is about the server and gets its default location.
+            ErrorPages.Set(exchange, 405);
         }
-
-        exchange.Location = exchange.Server.FindLocation(exchange.Path);
-        if (exchange.RequestContentLength > exchange.Location.MaxBodyBytes)
+        else if (!exchange.NormalizePath())
         {
-            // Known from the head, so no handler runs and no body is read.
-            ErrorPages.Set(exchange, 413);
-            return new ValueTask<bool>(true);
+            ErrorPages.Set(exchange, 400);
         }
 
         return RunPhasesAsync(exchange);
@@ -61,36 +55,186 @@ public class RequestPipeline(ErrorLog log)
         }
     }
 
-    [System.Runtime.CompilerServices.AsyncMethodBuilder(typeof(System.Runtime.CompilerServices.PoolingAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> RunPhasesAsync(HttpExchange exchange)
     {
-        try
+        // A request that was refused above has its answer, but may still get an error page.
+        PhaseResult result = exchange.Status == 0 ? PhaseResult.Restart : PhaseResult.Done;
+        IPhaseHandler[] handlers = [];
+        int next = 0;
+        while (true)
         {
-            foreach (IPhaseHandler handler in exchange.Location.Handlers)
+            try
             {
-                if (await handler.HandleAsync(exchange).ConfigureAwait(false) == PhaseResult.Done)
+                while (true)
                 {
-                    return true;
+                    if (result == PhaseResult.Next)
+                    {
+                        result = next < handlers.Length
+                            ? await handlers[next++].HandleAsync(exchange).ConfigureAwait(false)
+                            : AfterLast(exchange, handlers);
+                    }
+
+                    switch (result)
+                    {
+                        case PhaseResult.Done:
+                            if (exchange.DropConnection)
+                            {
+                                return false;
+                            }
+
+                            if (exchange.HasStarted)
+                            {
+                                return true;
+                            }
+
+                            if (TryErrorPage(exchange))
+                            {
+                                result = PhaseResult.Restart;
+                                continue;
+                            }
+
+                            exchange.PrepareHead();
+                            return true;
+
+                        case PhaseResult.Restart when exchange.NamedLocation is null:
+                            handlers = exchange.Server.Handlers;
+                            next = 0;
+
+                            // Most servers have no handlers of their own.
+                            result = handlers.Length == 0 ? EnterLocation(exchange) : PhaseResult.Next;
+                            break;
+
+                        case PhaseResult.Restart or PhaseResult.FindLocation:
+                            result = EnterLocation(exchange);
+                            break;
+                    }
+
+                    if (result == PhaseResult.EnterLocation)
+                    {
+                        handlers = exchange.Location.Handlers;
+                        next = 0;
+                        result = PhaseResult.Next;
+                    }
+                }
+            }
+            catch (HttpFailure e)
+            {
+                log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {exchange.Client}: {e.Message}");
+                if (!Fail(exchange, e.Status))
+                {
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                log.Write(LogLevel.Critical, LogEvent.RequestFailed, "a request failed because of an error in the server", e);
+                if (!Fail(exchange, 500))
+                {
+                    return false;
                 }
             }
 
-            if (!exchange.HasStarted && exchange.Status == 0)
+            if (exchange.InErrorPage)
             {
-                ErrorPages.Set(exchange, 404);
+                // The error page failed as well. No feature may touch this answer any more.
+                exchange.SkipFilters();
+                return true;
             }
 
+            exchange.FailedOnce = true;
+            result = PhaseResult.Done;
+        }
+    }
+
+    private static PhaseResult AfterLast(HttpExchange exchange, IPhaseHandler[] handlers)
+    {
+        if (handlers == exchange.Server.Handlers && handlers.Length > 0)
+        {
+            return EnterLocation(exchange);
+        }
+
+        if (!exchange.HasStarted && exchange.Status == 0)
+        {
+            ErrorPages.Set(exchange, 404);
+        }
+
+        return PhaseResult.Done;
+    }
+
+    private static PhaseResult EnterLocation(HttpExchange exchange)
+    {
+        if (exchange.NamedLocation is { } name)
+        {
+            exchange.NamedLocation = null;
+            exchange.Location = exchange.Server.FindNamed(name)
+                ?? throw new HttpFailure(500, $"there is no location \"{name}\"");
+        }
+        else
+        {
+            exchange.Location = exchange.Server.FindLocation(exchange);
+            if (exchange.Location.IsInternal && !exchange.IsInternal)
+            {
+                // The same answer as for something that does not exist.
+                ErrorPages.Set(exchange, 404);
+                return PhaseResult.Done;
+            }
+        }
+
+        if (exchange.RequestContentLength > exchange.Location.MaxBodyBytes && !exchange.InErrorPage)
+        {
+            // Known from the head, so no handler runs and no body is read.
+            ErrorPages.Set(exchange, 413);
+            return PhaseResult.Done;
+        }
+
+        return PhaseResult.EnterLocation;
+    }
+
+    /// <summary>Goes to the page that <c>error_page</c> names for this status, if there is one.</summary>
+    private static bool TryErrorPage(HttpExchange exchange)
+    {
+        if (exchange.InErrorPage || !exchange.IsBuiltInPage)
+        {
+            return false;
+        }
+
+        // A loop, because a lambda here would allocate for every request.
+        ErrorPageRule? rule = null;
+        foreach (ErrorPageRule page in exchange.Location.ErrorPages)
+        {
+            if (page.Status == exchange.Status)
+            {
+                rule = page;
+                break;
+            }
+        }
+
+        if (rule is null)
+        {
+            return false;
+        }
+
+        exchange.InErrorPage = true;
+        ReadOnlyMemory<byte> target = rule.Target.Evaluate(exchange, UriEscaping.None);
+        if (HttpCoreSettings.IsUrl(target.Span))
+        {
+            ErrorPages.Set(exchange, rule.Answer is 301 or 302 or 303 or 307 or 308 ? rule.Answer.Value : 302);
+            exchange.AddHeader("Location"u8, target.Span);
+            return false;
+        }
+
+        exchange.StatusOverride = rule.Answer ?? exchange.Status;
+        if (target.Span[0] == '@')
+        {
+            exchange.RedirectTo(Encoding.UTF8.GetString(target.Span));
             return true;
         }
-        catch (HttpFailure e)
-        {
-            log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {exchange.Client}: {e.Message}");
-            return Fail(exchange, e.Status);
-        }
-        catch (Exception e)
-        {
-            log.Write(LogLevel.Critical, LogEvent.RequestFailed, "a request failed because of an error in the server", e);
-            return Fail(exchange, 500);
-        }
+
+        exchange.UseGet();
+        int query = target.Span.IndexOf((byte)'?');
+        exchange.Redirect(query < 0 ? target.Span : target.Span[..query], query < 0 ? default : target[(query + 1)..]);
+        return true;
     }
 
     private static bool Fail(HttpExchange exchange, int status)
@@ -100,7 +244,13 @@ public class RequestPipeline(ErrorLog log)
             return false;
         }
 
+        bool again = exchange.FailedOnce;
         ErrorPages.Set(exchange, status);
+        if (again)
+        {
+            exchange.InErrorPage = true;
+        }
+
         return true;
     }
 }

@@ -1,5 +1,8 @@
 using NETWebServer.Configuration;
 using NETWebServer.Http;
+using NETWebServer.Http.Compression;
+using NETWebServer.Http.Rewrite;
+using NETWebServer.Http.StaticFiles;
 
 namespace NETWebServer.Server;
 
@@ -8,7 +11,11 @@ internal static class Features
 {
     public static IReadOnlyList<IHttpFeature> Http { get; } =
     [
-        new ReturnFeature(),
+        new RewriteFeature(),
+        new CompressionFeature(),
+
+        // Last, because it answers whatever no other feature has answered.
+        new StaticFilesFeature(),
     ];
 
     public static IEnumerable<DirectiveSpec> Directives =>

@@ -112,6 +112,18 @@ public static class Variables
             return getter;
         }
 
+        if (name.StartsWith("sent_http_", StringComparison.Ordinal) && name.Length > 10)
+        {
+            byte[] header = Encoding.ASCII.GetBytes(name[10..].Replace('_', '-'));
+            return (e, ref w) => e.TryGetResponseHeader(header, out ReadOnlySpan<byte> value) && Bytes(value, ref w);
+        }
+
+        if (name.StartsWith("cookie_", StringComparison.Ordinal) && name.Length > 7)
+        {
+            byte[] cookie = Encoding.ASCII.GetBytes(name[7..]);
+            return (e, ref w) => e.TryGetHeader(KnownHeader.Cookie, out ReadOnlySpan<byte> all) && Cookie(all, cookie, ref w);
+        }
+
         if (name.StartsWith("http_", StringComparison.Ordinal) && name.Length > 5)
         {
             byte[] header = Encoding.ASCII.GetBytes(name[5..].Replace('_', '-'));
@@ -149,6 +161,23 @@ public static class Variables
             ReadOnlySpan<byte> pair = query[part];
             int equals = pair.IndexOf((byte)'=');
             if (equals >= 0 && Ascii.EqualsIgnoreCase(pair[..equals], name))
+            {
+                return Bytes(pair[(equals + 1)..], ref writer);
+            }
+        }
+
+        return false;
+    }
+
+    private static bool Cookie(ReadOnlySpan<byte> header, ReadOnlySpan<byte> name, ref ByteWriter writer)
+    {
+        foreach (Range part in header.Split((byte)';'))
+        {
+            ReadOnlySpan<byte> pair = HttpSyntax.TrimWhitespace(header[part]);
+            int equals = pair.IndexOf((byte)'=');
+
+            // Cookie names have case, but variable names do not.
+            if (equals > 0 && Ascii.EqualsIgnoreCase(pair[..equals], name))
             {
                 return Bytes(pair[(equals + 1)..], ref writer);
             }

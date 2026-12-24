@@ -156,7 +156,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
                 requests++;
                 exchange = _endpoint.Exchanges.Rent();
-                exchange.Begin(this, _transport, Id, requests, pipelined);
+                exchange.Begin(this, _endpoint.Services, _transport, Id, requests, pipelined);
                 exchange.Server = _endpoint.Settings.DefaultServer;
                 ParseStatus status = await ReadHeadAsync(exchange).ConfigureAwait(false);
                 if (status == ParseStatus.NeedMore)
@@ -264,7 +264,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private async ValueTask<bool> ServeAsync(Http1Exchange exchange, int requests)
     {
         exchange.HeadDone();
-        exchange.Server = _endpoint.Settings.FindServer(exchange.Host);
+        exchange.Server = _endpoint.Settings.FindServer(exchange.Host, exchange);
         exchange.KeepAlive = exchange.Parser.KeepAlive
             && requests < exchange.Server.KeepAliveRequests
             && exchange.Server.KeepAliveTimeoutMs > 0
@@ -579,6 +579,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     {
         if (exchange.HasStarted)
         {
+            if (exchange.Encoder is not null && exchange.ResponseHasBody)
+            {
+                return await SendEncodedAsync(exchange, default).ConfigureAwait(false);
+            }
+
             if (exchange.ChunkedResponse)
             {
                 if (!await ReserveOutputAsync(5).ConfigureAwait(false))
@@ -595,20 +600,53 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             return !exchange.ResponseHasBody || exchange.ContentLength is null || exchange.BodyBytesQueued == exchange.ContentLength;
         }
 
+        exchange.PrepareHead();
         ReadOnlyMemory<byte> body = exchange.Body;
-        exchange.ContentLength ??= body.Length;
+        if (exchange.Encoder is not null && exchange.ResponseHasBody)
+        {
+            return await SendEncodedAsync(exchange, body).ConfigureAwait(false);
+        }
+
+        if (!exchange.IsLengthUnknown)
+        {
+            exchange.ContentLength ??= body.Length;
+        }
+
         if (!await WriteHeadAsync(exchange).ConfigureAwait(false))
         {
             return false;
         }
 
-        if (!exchange.ResponseHasBody || body.IsEmpty)
+        if (!exchange.ResponseHasBody)
         {
             return true;
         }
 
+        if (body.IsEmpty || exchange.ContentLength != body.Length)
+        {
+            // A handler that promised a body and did not send it must not leave the client waiting.
+            return exchange.ContentLength == 0;
+        }
+
         exchange.CountQueued(0, body.Length);
         return await SendOrQueueAsync(body).ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<bool> SendEncodedAsync(Http1Exchange exchange, ReadOnlyMemory<byte> body)
+    {
+        try
+        {
+            await exchange.FinishBodyAsync(body).ConfigureAwait(false);
+        }
+        catch (HttpFailure)
+        {
+            return false;
+        }
+
+        exchange.Encoder!.Dispose();
+        exchange.Encoder = null;
+        return exchange.HasStarted && await CompleteResponseAsync(exchange).ConfigureAwait(false);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]

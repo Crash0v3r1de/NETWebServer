@@ -165,7 +165,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         var pipeline = new RequestPipeline(_log);
         foreach (HttpListenerSettings settings in http.Listeners)
         {
-            var endpoint = new Http1Endpoint(settings, pipeline, _buffers, _timers, _log, Program.Version.Split('+')[0]);
+            var endpoint = new Http1Endpoint(settings, pipeline, _buffers, _budget, _timers, _log, Program.Version.Split('+')[0]);
             try
             {
                 _listeners.Add(new Listener(settings.Address, settings.Backlog, _connections, endpoint.Create, this));
@@ -214,7 +214,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             _channels.Add(identity, channel);
         }
 
-        return new AccessLog(spec.Format, channel);
+        return new AccessLog(spec.Format, channel, spec.Condition);
     }
 
     private void Reload() => _log.Write(

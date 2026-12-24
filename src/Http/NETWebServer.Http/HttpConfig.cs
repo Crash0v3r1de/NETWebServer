@@ -8,11 +8,20 @@ namespace NETWebServer.Http;
 /// <summary>How requests to one location are handled. Never changes after it is built.</summary>
 public sealed class LocationSettings
 {
-    internal LocationSettings(HttpCoreSettings core, IPhaseHandler[] handlers, AccessLog[] accessLogs)
+    private readonly object[] _attached;
+
+    internal LocationSettings(HttpCoreSettings core, HandlerSet handlers, AccessLog[] accessLogs, LocationTree nested)
     {
         Path = Encoding.UTF8.GetBytes(core.LocationPath);
-        IsExact = core.LocationModifier == "=";
-        Handlers = handlers;
+        Modifier = core.LocationModifier;
+        Regex = core.LocationRegex;
+        RegexSlots = core.LocationRegexSlots;
+        IsInternal = core.IsInternal;
+        ErrorPages = [.. core.ErrorPages];
+        Nested = nested;
+        Handlers = handlers.ToArray();
+        HeadFilters = handlers.FiltersToArray();
+        _attached = handlers.AttachedToArray();
         AccessLogs = accessLogs;
         DefaultType = core.DefaultType!;
         MaxBodyBytes = core.MaxBodyBytes!.Value == 0 ? long.MaxValue : core.MaxBodyBytes.Value;
@@ -21,12 +30,19 @@ public sealed class LocationSettings
         ServerTokens = core.ServerTokens!.Value;
     }
 
+    internal IReadOnlyList<object> Attached => _attached;
+
+    /// <summary>The settings that a feature attached to this location, or null.</summary>
+    public T? Find<T>()
+        where T : class => Array.Find(_attached, a => a is T) as T;
+
+    /// <summary>The path or name after the modifier. Empty for the server itself.</summary>
     public byte[] Path { get; }
 
-    public bool IsExact { get; }
-
-    /// <summary>The handlers of every phase up to content, in order.</summary>
+    /// <summary>The handlers from the rewrite to the content phase, in order.</summary>
     public IPhaseHandler[] Handlers { get; }
+
+    public IHeadFilter[] HeadFilters { get; }
 
     public AccessLog[] AccessLogs { get; }
 
@@ -39,28 +55,123 @@ public sealed class LocationSettings
     public long SendTimeoutMs { get; }
 
     public ServerTokens ServerTokens { get; }
+
+    /// <summary>Whether only rewritten and redirected requests may use it.</summary>
+    public bool IsInternal { get; }
+
+    internal string Modifier { get; }
+
+    internal ByteRegex? Regex { get; }
+
+    internal int[] RegexSlots { get; }
+
+    internal LocationTree Nested { get; }
+
+    internal ErrorPageRule[] ErrorPages { get; }
+}
+
+/// <summary>What an <c>error_page</c> does for one status.</summary>
+/// <param name="Status">The status it is for.</param>
+/// <param name="Target">A path, <c>@name</c> or a complete URL.</param>
+/// <param name="Answer">The status to answer with: null keeps the original one, zero takes the one of the page.</param>
+internal sealed record ErrorPageRule(int Status, ValueTemplate Target, int? Answer);
+
+/// <summary>The locations at one level, searched in nginx's order.</summary>
+internal sealed class LocationTree
+{
+    // On Windows a file can be reached with any case, so a rule for /admin must also cover /ADMIN.
+    private static readonly bool IgnoreCase = OperatingSystem.IsWindows();
+
+    private readonly LocationSettings[] _exact;
+    private readonly LocationSettings[] _prefixes;
+    private readonly LocationSettings[] _regexes;
+
+    public LocationTree(IEnumerable<LocationSettings> locations)
+    {
+        List<LocationSettings> all = [.. locations];
+        _exact = [.. all.Where(l => l.Modifier == "=")];
+
+        // Longest first, so the first match is the best one.
+        _prefixes = [.. all.Where(l => l.Modifier is "" or "^~").OrderByDescending(l => l.Path.Length)];
+        _regexes = [.. all.Where(l => l.Regex is not null)];
+    }
+
+    public IEnumerable<LocationSettings> All =>
+        _exact.Concat(_prefixes).Concat(_regexes).SelectMany(l => l.Nested.All.Prepend(l));
+
+    /// <summary>Returns the location for a path, or null if none matches at this level.</summary>
+    public LocationSettings? Find(HttpExchange exchange) => Find(exchange, out _);
+
+    private LocationSettings? Find(HttpExchange exchange, out bool final)
+    {
+        final = false;
+        ReadOnlySpan<byte> path = exchange.Path;
+        foreach (LocationSettings location in _exact)
+        {
+            if (path.Length == location.Path.Length && StartsWith(path, location.Path))
+            {
+                final = true;
+                return location;
+            }
+        }
+
+        LocationSettings? found = null;
+        bool skipRegexes = false;
+        foreach (LocationSettings location in _prefixes)
+        {
+            if (StartsWith(path, location.Path))
+            {
+                skipRegexes = location.Modifier == "^~";
+                LocationSettings? inner = location.Nested.Find(exchange, out final);
+                if (final)
+                {
+                    return inner;
+                }
+
+                found = inner ?? location;
+                break;
+            }
+        }
+
+        if (!skipRegexes)
+        {
+            foreach (LocationSettings location in _regexes)
+            {
+                if (location.Regex!.Match(exchange, path, location.RegexSlots))
+                {
+                    final = true;
+                    return location.Nested.Find(exchange, out _) ?? location;
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private static bool StartsWith(ReadOnlySpan<byte> path, ReadOnlySpan<byte> start) =>
+        path.StartsWith(start) || (IgnoreCase && path.Length >= start.Length && PathCase.EqualsIgnoreCase(path[..start.Length], start));
 }
 
 /// <summary>One <c>server</c> block. Never changes after it is built.</summary>
 public sealed class ServerSettings
 {
-    private readonly LocationSettings[] _exact;
-    private readonly LocationSettings[] _prefixes;
+    private readonly LocationTree _locations;
+    private readonly Dictionary<string, LocationSettings> _named;
 
-    internal ServerSettings(HttpCoreSettings core, LocationSettings root, IEnumerable<LocationSettings> locations)
+    internal ServerSettings(
+        HttpCoreSettings core, LocationSettings root, LocationTree locations, Dictionary<string, LocationSettings> named, IPhaseHandler[] handlers, int variables)
     {
-        Name = core.ServerNames.FirstOrDefault() ?? "";
+        Name = core.ServerNames.FirstOrDefault()?.Text ?? "";
         Root = root;
         HeaderTimeoutMs = (long)core.HeaderTimeout!.Value.TotalMilliseconds;
         KeepAliveTimeoutMs = (long)core.KeepAliveTimeout!.Value.TotalMilliseconds;
         KeepAliveRequests = core.KeepAliveRequests!.Value;
         MaxHeadBytes = core.MaxHeadBytes!.Value;
         MaxHeaders = core.MaxHeaders!.Value;
-        List<LocationSettings> all = [.. locations];
-        _exact = [.. all.Where(l => l.IsExact)];
-
-        // Longest first, so the first match is the best one.
-        _prefixes = [.. all.Where(l => !l.IsExact).OrderByDescending(l => l.Path.Length)];
+        Handlers = handlers;
+        VariableCount = variables;
+        _locations = locations;
+        _named = named;
     }
 
     /// <summary>The first <c>server_name</c>, or empty.</summary>
@@ -68,6 +179,11 @@ public sealed class ServerSettings
 
     /// <summary>Settings for requests that match no location.</summary>
     public LocationSettings Root { get; }
+
+    /// <summary>The handlers that run before the location is chosen.</summary>
+    public IPhaseHandler[] Handlers { get; }
+
+    public int VariableCount { get; }
 
     public long HeaderTimeoutMs { get; }
 
@@ -80,39 +196,26 @@ public sealed class ServerSettings
 
     public int MaxHeaders { get; }
 
-    public LocationSettings FindLocation(ReadOnlySpan<byte> path)
-    {
-        foreach (LocationSettings location in _exact)
-        {
-            if (path.SequenceEqual(location.Path))
-            {
-                return location;
-            }
-        }
+    internal IEnumerable<LocationSettings> AllLocations => _locations.All.Concat(_named.Values).Append(Root);
 
-        foreach (LocationSettings location in _prefixes)
-        {
-            if (path.StartsWith(location.Path))
-            {
-                return location;
-            }
-        }
+    /// <summary>Finds the location for the exchange's current path. A regular expression also stores its groups.</summary>
+    public LocationSettings FindLocation(HttpExchange exchange) => _locations.Find(exchange) ?? Root;
 
-        return Root;
-    }
+    /// <summary>Finds a location such as <c>@name</c>. The configuration check makes sure that fixed names exist.</summary>
+    internal LocationSettings? FindNamed(string name) => _named.GetValueOrDefault(name);
 }
 
 /// <summary>One address, and the servers behind it.</summary>
 public sealed class HttpListenerSettings
 {
-    private readonly Dictionary<string, ServerSettings>.AlternateLookup<ReadOnlySpan<char>> _byName;
+    private readonly HostNames<ServerSettings> _byName;
 
-    internal HttpListenerSettings(IPEndPoint address, int backlog, ServerSettings defaultServer, Dictionary<string, ServerSettings> byName)
+    internal HttpListenerSettings(IPEndPoint address, int backlog, ServerSettings defaultServer, HostNames<ServerSettings> byName)
     {
         Address = address;
         Backlog = backlog;
         DefaultServer = defaultServer;
-        _byName = byName.GetAlternateLookup<ReadOnlySpan<char>>();
+        _byName = byName;
     }
 
     public IPEndPoint Address { get; }
@@ -123,29 +226,20 @@ public sealed class HttpListenerSettings
     public ServerSettings DefaultServer { get; }
 
     /// <param name="host">A valid host without its port.</param>
-    public ServerSettings FindServer(ReadOnlySpan<byte> host)
-    {
-        Dictionary<string, ServerSettings> all = _byName.Dictionary;
-        if (all.Count == 0 || host.IsEmpty || host.Length > 255)
-        {
-            return DefaultServer;
-        }
-
-        // "example.com." is the same name as "example.com".
-        host = host[^1] == '.' ? host[..^1] : host;
-        Span<char> name = stackalloc char[host.Length];
-        Ascii.ToLower(host, name, out _);
-        return _byName.TryGetValue(name, out ServerSettings? server) ? server : DefaultServer;
-    }
+    /// <param name="exchange">Receives the groups of a regular expression.</param>
+    public ServerSettings FindServer(ReadOnlySpan<byte> host, HttpExchange exchange) => _byName.Find(host, exchange) ?? DefaultServer;
 }
 
 /// <summary>The complete <c>http</c> block, ready to use.</summary>
-public sealed class HttpConfig
+public sealed class HttpConfig : IDisposable
 {
     private const int DefaultBacklog = 511;
 
-    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient)
+    private readonly IDisposable[] _resources;
+
+    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient, IDisposable[] resources)
     {
+        _resources = resources;
         Listeners = listeners;
         ConnectionsPerClient = connectionsPerClient;
     }
@@ -153,6 +247,15 @@ public sealed class HttpConfig
     public IReadOnlyList<HttpListenerSettings> Listeners { get; }
 
     public int ConnectionsPerClient { get; }
+
+    /// <summary>Frees what the locations hold, such as open files. Call it when no request uses the settings any more.</summary>
+    public void Dispose()
+    {
+        foreach (IDisposable resource in _resources)
+        {
+            resource.Dispose();
+        }
+    }
 
     /// <summary>
     /// Builds the settings from a configuration without errors. Adds to <paramref name="errors"/>
@@ -176,30 +279,60 @@ public sealed class HttpConfig
         config.Root.Inherit<HttpCoreSettings>();
         foreach (IHttpFeature feature in features)
         {
+            feature.UseDocument(config.Document, config.Root);
             feature.Inherit(config.Root);
         }
 
-        var servers = new List<(ServerSettings Settings, HttpCoreSettings Core)>();
-        foreach (ConfigScope scope in http.Children)
+        HttpVariables variables = http.Get<HttpVariables>();
+        foreach (IHttpFeature feature in features)
         {
-            CheckLocations(scope, errors);
-            LocationSettings root = BuildLocation(scope, scope, features, openLog);
-            IEnumerable<LocationSettings> locations = scope.Children.Select(l => BuildLocation(scope, l, features, openLog)).ToList();
+            feature.DefineVariables(variables);
+        }
+
+        variables.Check(errors);
+        if (errors.Count > 0)
+        {
+            return null;
+        }
+
+        var servers = new List<(ServerSettings Settings, HttpCoreSettings Core)>();
+        foreach (ConfigScope scope in http.Children.Where(c => c.Context == "server"))
+        {
+            CheckLocations(scope, scope, errors);
+            LocationSettings Build(ConfigScope location) => BuildLocation(scope, location, features, openLog, errors);
+            LocationSettings root = Build(scope);
+            var tree = new LocationTree(PlainLocations(scope).Select(Build).ToList());
+            Dictionary<string, LocationSettings> named = Locations(scope)
+                .Where(l => l.Get<HttpCoreSettings>().LocationModifier == "@")
+                .DistinctBy(l => l.Get<HttpCoreSettings>().LocationPath)
+                .ToDictionary(l => l.Get<HttpCoreSettings>().LocationPath, Build);
+            var handlers = new HandlerSet();
+            foreach (IHttpFeature feature in features)
+            {
+                feature.AddServerHandlers(scope, handlers);
+            }
+
             HttpCoreSettings core = scope.Get<HttpCoreSettings>();
             if (core.Listens.Count == 0)
             {
                 core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, null, scope.Directive!.Location));
             }
 
-            servers.Add((new ServerSettings(core, root, locations), core));
+            servers.Add((new ServerSettings(core, root, tree, named, handlers.ToArray(), variables.Count), core));
         }
 
         List<HttpListenerSettings> listeners = BuildListeners(servers, errors);
-        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value);
+        IDisposable[] resources = [.. servers.SelectMany(s => s.Settings.AllLocations).SelectMany(l => l.Attached).OfType<IDisposable>().Distinct()];
+        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, resources);
     }
 
+    private static IEnumerable<ConfigScope> Locations(ConfigScope scope) => scope.Children.Where(c => c.Context == "location");
+
+    private static IEnumerable<ConfigScope> PlainLocations(ConfigScope scope) =>
+        Locations(scope).Where(l => l.Get<HttpCoreSettings>().LocationModifier != "@");
+
     private static LocationSettings BuildLocation(
-        ConfigScope server, ConfigScope location, IReadOnlyList<IHttpFeature> features, Func<AccessLogSpec, AccessLog?> openLog)
+        ConfigScope server, ConfigScope location, IReadOnlyList<IHttpFeature> features, Func<AccessLogSpec, AccessLog?> openLog, List<ConfigProblem> errors)
     {
         var handlers = new HandlerSet();
         foreach (IHttpFeature feature in features)
@@ -208,19 +341,60 @@ public sealed class HttpConfig
         }
 
         HttpCoreSettings core = location.Get<HttpCoreSettings>();
-        return new LocationSettings(core, handlers.ToArray(), [.. core.AccessLogs.Select(openLog).OfType<AccessLog>()]);
+        foreach (ErrorPageRule rule in core.ErrorPages.Where(p => p.Target.IsConstant && p.Target.Prefix.StartsWith("@"u8)))
+        {
+            CheckNamed(server, Encoding.UTF8.GetString(rule.Target.Constant.Span), location.Directive!.Location, errors);
+        }
+
+        LocationTree nested = new(location == server ? [] : PlainLocations(location)
+            .Select(l => BuildLocation(server, l, features, openLog, errors)).ToList());
+        return new LocationSettings(core, handlers, [.. core.AccessLogs.Select(openLog).OfType<AccessLog>()], nested);
     }
 
-    private static void CheckLocations(ConfigScope server, List<ConfigProblem> errors)
+    /// <summary>Reports an error if a server has no location with this name, such as <c>@name</c>.</summary>
+    public static void CheckNamed(ConfigScope server, string name, ConfigLocation location, List<ConfigProblem> errors)
     {
-        var seen = new HashSet<(bool Exact, string Path)>();
-        foreach (ConfigScope location in server.Children)
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(errors);
+        if (!Locations(server).Any(l => l.Get<HttpCoreSettings>().LocationPath == name))
+        {
+            errors.Add(new ConfigProblem(location, $"there is no location \"{name}\" in this server"));
+        }
+    }
+
+    private static void CheckLocations(ConfigScope server, ConfigScope scope, List<ConfigProblem> errors)
+    {
+        HttpCoreSettings? outer = scope == server ? null : scope.Get<HttpCoreSettings>();
+        var seen = new HashSet<string>();
+        foreach (ConfigScope location in Locations(scope))
         {
             HttpCoreSettings core = location.Get<HttpCoreSettings>();
-            if (!seen.Add((core.LocationModifier == "=", core.LocationPath)))
+            string kind = core.LocationModifier is "^~" ? "" : core.LocationModifier;
+            string? problem = null;
+            if (!seen.Add($"{kind} {core.LocationPath}"))
             {
-                errors.Add(new ConfigProblem(location.Directive!.Location, $"location \"{core.LocationPath}\" is defined twice"));
+                problem = $"location \"{core.LocationPath}\" is defined twice";
             }
+            else if (outer is not null && core.LocationModifier == "@")
+            {
+                problem = "a named location can be only at the level of the server";
+            }
+            else if (outer is not null && outer.LocationModifier is "=" or "@")
+            {
+                problem = $"location \"{core.LocationPath}\" cannot be inside the exact or named location \"{outer!.LocationPath}\"";
+            }
+            else if (outer is not null && outer.LocationRegex is null && core.LocationRegex is null
+                && !core.LocationPath.StartsWith(outer.LocationPath, StringComparison.Ordinal))
+            {
+                problem = $"location \"{core.LocationPath}\" is outside of location \"{outer.LocationPath}\"";
+            }
+
+            if (problem is not null)
+            {
+                errors.Add(new ConfigProblem(location.Directive!.Location, problem));
+            }
+
+            CheckLocations(server, location, errors);
         }
     }
 
@@ -244,14 +418,14 @@ public sealed class HttpConfig
                 errors.Add(new ConfigProblem(repeated.Listen.Location, $"this server already listens on {group.Key}"));
             }
 
-            var byName = new Dictionary<string, ServerSettings>(StringComparer.Ordinal);
+            var byName = new HostNames<ServerSettings>();
             foreach (var entry in group)
             {
-                foreach (string name in entry.Core.ServerNames.Where(n => n.Length > 0 && n != "_").Select(n => n.TrimEnd('.')))
+                foreach (HostName name in entry.Core.ServerNames.Where(n => n.Text is not ("" or "_")))
                 {
-                    if (!byName.TryAdd(name, entry.Settings))
+                    if (!byName.Add(name, entry.Settings))
                     {
-                        errors.Add(new ConfigProblem(entry.Listen.Location, $"server name \"{name}\" is used twice on {group.Key}"));
+                        errors.Add(new ConfigProblem(entry.Listen.Location, $"server name \"{name.Text}\" is used twice on {group.Key}"));
                     }
                 }
             }

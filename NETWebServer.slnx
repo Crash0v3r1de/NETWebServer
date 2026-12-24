@@ -9,7 +9,10 @@
     <Project Path="src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
   </Folder>
   <Folder Name="/src/Http/">
+    <Project Path="src/Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
+    <Project Path="src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
+    <Project Path="src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <Project Path="src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
     <Project Path="src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
   </Folder>
@@ -21,6 +24,7 @@
     <Project Path="tests/NETWebServer.Configuration.Tests/NETWebServer.Configuration.Tests.csproj" />
     <Project Path="tests/NETWebServer.Core.Tests/NETWebServer.Core.Tests.csproj" />
     <Project Path="tests/NETWebServer.Fuzz/NETWebServer.Fuzz.csproj" />
+    <Project Path="tests/NETWebServer.Http.Features.Tests/NETWebServer.Http.Features.Tests.csproj" />
     <Project Path="tests/NETWebServer.Http.Server.Tests/NETWebServer.Http.Server.Tests.csproj" />
     <Project Path="tests/NETWebServer.Http.Tests/NETWebServer.Http.Tests.csproj" />
     <Project Path="tests/NETWebServer.Logging.Tests/NETWebServer.Logging.Tests.csproj" />

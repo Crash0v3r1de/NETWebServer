@@ -21,8 +21,8 @@ public sealed class LogFormat
         "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
 
     // Passwords and session tokens do not belong in log files.
-    private static readonly HashSet<string> Secret = 
-        new(["http_authorization", "http_proxy_authorization", "http_cookie"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> Secret =
+        new(["http_authorization", "http_proxy_authorization", "http_cookie", "sent_http_set_cookie"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The most a value may use after escaping. Without a limit, one long header would push the
@@ -42,47 +42,27 @@ public sealed class LogFormat
     }
 
     /// <summary>Returns null and an error message if the text names an unknown variable.</summary>
-    public static LogFormat? Compile(string text, LogEscaping escaping, out string? error)
+    /// <param name="text">The text of the format.</param>
+    /// <param name="escaping">How values are escaped.</param>
+    /// <param name="error">Receives the error message.</param>
+    /// <param name="find">Finds variables, or null for the built-in ones only.</param>
+    public static LogFormat? Compile(string text, LogEscaping escaping, out string? error, Func<string, VariableGetter?>? find = null)
     {
         ArgumentNullException.ThrowIfNull(text);
-        error = null;
+        find ??= Variables.Find;
         var parts = new List<Part>();
-        int position = 0;
-        while (position < text.Length)
+        error = ValueTemplate.Split(
+            text,
+            literal => parts.Add(new Part(Encoding.UTF8.GetBytes(literal), null)),
+            name =>
+            {
+                VariableGetter? getter = IsSecret(name) ? Redacted(name.ToLowerInvariant()) : find(name);
+                parts.Add(new Part(null, getter));
+                return getter is not null;
+            });
+        if (error is not null)
         {
-            int dollar = text.IndexOf('$', position);
-            if (dollar != position)
-            {
-                string literal = dollar < 0 ? text[position..] : text[position..dollar];
-                parts.Add(new Part(Encoding.UTF8.GetBytes(literal), null));
-                position += literal.Length;
-                continue;
-            }
-
-            bool braces = position + 1 < text.Length && text[position + 1] == '{';
-            int start = position + (braces ? 2 : 1);
-            int end = start;
-            while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] == '_'))
-            {
-                end++;
-            }
-
-            string name = text[start..end];
-            if (name.Length == 0 || (braces && (end == text.Length || text[end] != '}')))
-            {
-                error = "a \"$\" is not followed by a variable name";
-                return null;
-            }
-
-            VariableGetter? getter = Secret.Contains(name) ? Redacted(name) : Variables.Find(name);
-            if (getter is null)
-            {
-                error = $"unknown variable \"${name}\"";
-                return null;
-            }
-
-            parts.Add(new Part(null, getter));
-            position = end + (braces ? 1 : 0);
+            return null;
         }
 
         if (MaxValue(parts) < 64)
@@ -126,6 +106,12 @@ public sealed class LogFormat
             {
                 found = part.Getter(exchange, ref value);
             }
+            catch (HttpFailure)
+            {
+                // The value is this request's own, but it could not be worked out, for example because it is too long.
+                writer.Append("[failed]"u8);
+                continue;
+            }
             catch (Exception)
             {
                 // Above all a buffer that this request no longer owns. Nothing that was read is kept.
@@ -151,6 +137,9 @@ public sealed class LogFormat
         return valid;
     }
 
+    // A single cookie is as secret as all of them.
+    private static bool IsSecret(string name) => Secret.Contains(name) || name.StartsWith("cookie_", StringComparison.OrdinalIgnoreCase);
+
     private static VariableGetter Redacted(string name)
     {
         VariableGetter original = Variables.Find(name)!;
@@ -173,11 +162,19 @@ public sealed class LogFormat
 }
 
 /// <summary>One <c>access_log</c>: a format and the log it is written to.</summary>
-public sealed class AccessLog(LogFormat format, LogChannel channel)
+/// <param name="format">What an entry contains.</param>
+/// <param name="channel">Where it goes.</param>
+/// <param name="condition">Entries are left out when this is empty or "0". Null logs everything.</param>
+public sealed class AccessLog(LogFormat format, LogChannel channel, ValueTemplate? condition = null)
 {
     /// <summary>Writes the entry. Returns false if part of it could not be read and was marked.</summary>
     public bool Write(HttpExchange exchange)
     {
+        if (condition is not null && !IsWanted(exchange))
+        {
+            return true;
+        }
+
         // Both buffers come from a per-thread cache, so nothing is allocated for each request.
         byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(LogChannel.MaxEntryBytes * 2);
         Span<byte> entry = buffer.AsSpan(0, LogChannel.MaxEntryBytes);
@@ -188,5 +185,21 @@ public sealed class AccessLog(LogFormat format, LogChannel channel)
         channel.Write(entry[..length]);
         System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         return valid;
+    }
+
+    private bool IsWanted(HttpExchange exchange)
+    {
+        try
+        {
+            Span<byte> start = stackalloc byte[2];
+            var writer = new ByteWriter(start);
+            condition!.Write(exchange, ref writer);
+            return writer.Length > 0 && !writer.Written.SequenceEqual("0"u8);
+        }
+        catch (Exception)
+        {
+            // When in doubt, the entry is written, and marks what could not be read.
+            return true;
+        }
     }
 }

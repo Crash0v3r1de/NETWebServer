@@ -97,6 +97,16 @@ public sealed class DirectiveContext
 
     public int ArgCount => Directive.Args.Count;
 
+    /// <summary>The lines in the directive's own block, with included files in place.</summary>
+    public IEnumerable<ConfigDirective> Entries => Document.Expand(Directive.Block ?? []);
+
+    /// <summary>Reports a problem with one line of the block.</summary>
+    public void Error(ConfigDirective entry, string message)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        _errors.Add(new ConfigProblem(entry.Location, message));
+    }
+
     public string Arg(int index) => Directive.Arg(index);
 
     public void Error(string message) => _errors.Add(new ConfigProblem(Directive.Location, message));
@@ -165,6 +175,12 @@ public sealed record DirectiveSpec(string Name, string[] Contexts, int MinArgs, 
 {
     /// <summary>The context the directive opens, or null if it ends with a semicolon.</summary>
     public string? Opens { get; init; }
+
+    /// <summary>
+    /// Whether the block holds data in directive syntax, as <c>map</c> and <c>types</c> do. The
+    /// directive reads it itself with <see cref="DirectiveContext.Entries"/>.
+    /// </summary>
+    public bool HasEntries { get; init; }
 
     /// <summary>Whether it may appear more than once in the same block.</summary>
     public bool Repeatable { get; init; }

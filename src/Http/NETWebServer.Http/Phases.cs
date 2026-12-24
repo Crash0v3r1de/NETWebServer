@@ -23,6 +23,15 @@ public enum PhaseResult
 
     /// <summary>The response is set or was already sent. Skip to the log phase.</summary>
     Done,
+
+    /// <summary>The path has changed or a named location was chosen. Pick the location again and go on there.</summary>
+    FindLocation,
+
+    /// <summary>An internal redirect. Start again with the server's own handlers.</summary>
+    Restart,
+
+    /// <summary>Used by the pipeline itself: the location is chosen and its handlers come next.</summary>
+    EnterLocation,
 }
 
 /// <summary>

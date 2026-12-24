@@ -110,11 +110,12 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>What was read for this request. A body that no handler wanted may not have been read.</summary>
     public override long RequestLength => _parser.Examined + BodyReceived + BodyFraming;
 
-    public void Begin(Http1Connection connection, Transport transport, long connectionId, int number, bool pipelined)
+    public void Begin(Http1Connection connection, HttpServices services, Transport transport, long connectionId, int number, bool pipelined)
     {
         Begin();
         _parser.Reset();
         _connection = connection;
+        Services = services;
         _head = default;
         HeadLease = default;
         BodyReceived = 0;
@@ -168,6 +169,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>Drops every reference, so that a pooled object keeps nothing alive.</summary>
     public void Release()
     {
+        RunCleanups();
         _connection = null;
         _head = default;
         Location = null!;
@@ -207,7 +209,10 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => _connection!.ReadBodyAsync(this, buffer);
 
-    public override ValueTask WriteAsync(ReadOnlyMemory<byte> data) => _connection!.WriteAsync(this, data);
+    protected override ValueTask SendAsync(ReadOnlyMemory<byte> data) => _connection!.WriteAsync(this, data);
+
+    /// <summary>Sends the prepared body and the end of an encoded response.</summary>
+    public ValueTask FinishBodyAsync(ReadOnlyMemory<byte> data) => FinishEncodingAsync(data);
 
     public void MarkStarted() => HasStarted = true;
 
@@ -234,7 +239,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         BodyBytesSent = BytesSent == queued
             ? BodyBytesQueued
             : Math.Clamp(BytesSent - HeadQueued - FramingQueued, 0, BodyBytesQueued);
-        if (BytesSent == 0 && Status != 408)
+        if (BytesSent == 0 && Status != 408 && !DropConnection)
         {
             // No answer left the server, so the entry must not claim one. 499 is nginx's code for a
             // client that closed the connection first.

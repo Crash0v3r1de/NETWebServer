@@ -64,7 +64,14 @@ public static class PathNormalizer
     /// <param name="path">The raw path, starting with a slash and without the query.</param>
     /// <param name="destination">At least as long as the path.</param>
     /// <param name="length">The length of the result.</param>
-    public static bool TryNormalize(ReadOnlySpan<byte> path, Span<byte> destination, out int length)
+    public static bool TryNormalize(ReadOnlySpan<byte> path, Span<byte> destination, out int length) =>
+        TryNormalize(path, destination, decode: true, out length);
+
+    /// <summary>The same for a path that the server built itself. It may contain anything a variable held, but no escapes.</summary>
+    public static bool TryNormalizeDecoded(ReadOnlySpan<byte> path, Span<byte> destination, out int length) =>
+        TryNormalize(path, destination, decode: false, out length);
+
+    private static bool TryNormalize(ReadOnlySpan<byte> path, Span<byte> destination, bool decode, out int length)
     {
         length = 0;
         if (path.IsEmpty || path[0] != '/')
@@ -78,7 +85,7 @@ public static class PathNormalizer
         for (int i = 0; i < path.Length; i++)
         {
             byte b = path[i];
-            if (b == '%')
+            if (decode && b == '%')
             {
                 if (i + 2 >= path.Length || !TryHex(path[i + 1], out int high) || !TryHex(path[i + 2], out int low))
                 {

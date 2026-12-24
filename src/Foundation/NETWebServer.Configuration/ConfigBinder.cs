@@ -61,7 +61,7 @@ public sealed class ConfigBinder
 
             ConfigScope target = spec.Opens is null ? scope : new ConfigScope(spec.Opens, scope, directive);
             spec.Apply(new DirectiveContext(document, directive, target, errors, warnings));
-            if (directive.Block is not null)
+            if (directive.Block is not null && !spec.HasEntries)
             {
                 BindBlock(document, directive.Block, target, errors, warnings);
             }
@@ -82,11 +82,11 @@ public sealed class ConfigBinder
         {
             problem = $"\"{directive.Name}\" is not allowed in \"{scope.Context}\"";
         }
-        else if (spec.Opens is not null && directive.Block is null)
+        else if ((spec.Opens is not null || spec.HasEntries) && directive.Block is null)
         {
             problem = $"\"{directive.Name}\" needs a block in braces";
         }
-        else if (spec.Opens is null && directive.Block is not null)
+        else if (spec.Opens is null && !spec.HasEntries && directive.Block is not null)
         {
             problem = $"\"{directive.Name}\" does not take a block";
         }

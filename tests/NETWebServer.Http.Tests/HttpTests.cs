@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using NETWebServer.Configuration;
+using NETWebServer.Http.Rewrite;
 
 namespace NETWebServer.Http.Tests;
 
@@ -127,12 +128,41 @@ public sealed class HttpConfigTests : IDisposable
     {
         string path = Path.Combine(_directory, "test.conf");
         File.WriteAllText(path, text);
-        IHttpFeature[] features = [new ReturnFeature()];
+        IHttpFeature[] features = [new RewriteFeature()];
         ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
         var problems = new List<ConfigProblem>(result.Errors);
         HttpConfig? config = result.Ok ? HttpConfig.Build(result, features, _ => null, problems) : null;
         errors = [.. problems.Select(p => p.Message)];
         return config;
+    }
+
+    internal ServerSettings BuildServer(string settings)
+    {
+        HttpConfig config = Build($"http {{ server {{ {settings} }} }}", out List<string> errors)!;
+        Assert.Empty(errors);
+        return config.Listeners[0].DefaultServer;
+    }
+
+    /// <summary>The order follows nginx's documentation of "location".</summary>
+    [Theory]
+    [InlineData("/", "1")]
+    [InlineData("/index.html", "2")]
+    [InlineData("/documents/document.html", "3")]
+    [InlineData("/images/1.gif", "4")]
+    [InlineData("/documents/1.jpg", "5")]
+    [InlineData("/documents/deep/a.html", "6")]
+    [InlineData("/documents/deep/a.txt", "7")]
+    [InlineData("/documents/deep/a.jpg", "5")]
+    public void Locations_are_searched_in_the_order_of_nginx(string path, string expected)
+    {
+        ServerSettings server = BuildServer("""
+            location = / { default_type 1; }
+            location / { default_type 2; }
+            location /documents/ { default_type 3; location /documents/deep/ { default_type 6; location ~ \.txt$ { default_type 7; } } }
+            location ^~ /images/ { default_type 4; }
+            location ~* \.(gif|jpg|jpeg)$ { default_type 5; }
+            """);
+        Assert.Equal(expected, Encoding.ASCII.GetString(server.FindLocation(FakeExchange.For(path)).DefaultType.Span));
     }
 
     [Fact]
@@ -154,14 +184,14 @@ public sealed class HttpConfigTests : IDisposable
         Assert.Empty(errors);
         Assert.Equal(2, config.Listeners.Count);
         HttpListenerSettings listener = config.Listeners[0];
-        Assert.Equal("first", listener.FindServer("FIRST"u8).Name);
-        Assert.Equal("second", listener.FindServer("other.EXAMPLE."u8).Name);
-        Assert.Equal("second", listener.FindServer("unknown"u8).Name);
-        Assert.Equal("second", listener.FindServer(default).Name);
+        Assert.Equal("first", listener.FindServer("FIRST"u8, FakeExchange.For("/")).Name);
+        Assert.Equal("second", listener.FindServer("other.EXAMPLE."u8, FakeExchange.For("/")).Name);
+        Assert.Equal("second", listener.FindServer("unknown"u8, FakeExchange.For("/")).Name);
+        Assert.Equal("second", listener.FindServer(default, FakeExchange.For("/")).Name);
         ServerSettings server = listener.DefaultServer;
-        Assert.Equal(7, server.FindLocation("/a/b"u8).MaxBodyBytes);
-        Assert.Equal(long.MaxValue, server.FindLocation("/a/bc"u8).MaxBodyBytes);
-        Assert.Equal(5120, server.FindLocation("/a"u8).MaxBodyBytes);
+        Assert.Equal(7, server.FindLocation(FakeExchange.For("/a/b")).MaxBodyBytes);
+        Assert.Equal(long.MaxValue, server.FindLocation(FakeExchange.For("/a/bc")).MaxBodyBytes);
+        Assert.Equal(5120, server.FindLocation(FakeExchange.For("/a")).MaxBodyBytes);
     }
 
     [Fact]
@@ -185,15 +215,29 @@ public sealed class HttpConfigTests : IDisposable
     [InlineData("listen 80; listen 127.0.0.1:80;", "already covers it")]
     [InlineData("listen 80; } server { listen 80; server_name a; } server { listen 80; server_name A;", "used twice")]
     [InlineData("listen 80 default_server; } server { listen 80 default_server;", "already has a default server")]
-    [InlineData("server_name *.a;", "not supported yet")]
+    [InlineData("server_name a.*.b;", "invalid server name")]
+    [InlineData("server_name ~(;", "invalid regular expression")]
+    [InlineData("server_name ~^(?<host>.+)$;", "cannot be used as a group name")]
     [InlineData("server_name a/b;", "invalid server name")]
     [InlineData("location a { }", "must start with a slash")]
     [InlineData("location /a/../b { }", "never match")]
     [InlineData("location /a { } location /a { }", "defined twice")]
-    [InlineData("location ~ /a { }", "not supported yet")]
-    [InlineData("return 200 \"$host\";", "not supported yet")]
+    [InlineData("location ~ [ { }", "invalid regular expression")]
+    [InlineData("location /a { location /b { } }", "is outside of location")]
+    [InlineData("location = /a { location /a/b { } }", "cannot be inside")]
+    [InlineData("location /a { location @b { } }", "only at the level of the server")]
+    [InlineData("return 200 $nothing;", "unknown variable \"$nothing\"")]
+    [InlineData("return 302;", "needs an address")]
+    [InlineData("set $host a;", "cannot be changed")]
+    [InlineData("set host a;", "invalid variable name")]
+    [InlineData("rewrite ^ /a sometimes;", "unknown \"rewrite\" parameter")]
+    [InlineData("if $a { }", "must be in brackets")]
+    [InlineData("if ($host b) { }", "not understood")]
+    [InlineData("if ($host) { listen 80; }", "not allowed in \"if\"")]
+    [InlineData("error_page 404 page.html;", "must start with")]
+    [InlineData("error_page 404 @lost;", "there is no location \"@lost\"")]
+    [InlineData("error_page 200 /a;", "between 400 and 599")]
     [InlineData("return 302 \"http://a\\r\\nX: y\";", "not allowed")]
-    [InlineData("return http://$host/;", "not supported yet")]
     [InlineData("return \"http://a\\r\\nX: y\";", "not allowed")]
     [InlineData("return 99;", "between 200 and 599")]
     [InlineData("large_client_header_buffers 8 8k;", "limited to 32k")]
