@@ -33,7 +33,13 @@ public sealed class SocketTransport : Transport
 
     public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => _operation.SendAsync(_socket, data);
 
-    public override void ShutdownSend()
+    public override ValueTask ShutdownSendAsync()
+    {
+        ShutdownSend();
+        return default;
+    }
+
+    private void ShutdownSend()
     {
         try
         {

@@ -8,6 +8,11 @@ public readonly record struct IoResult(int Bytes, SocketError Error)
     public bool Ok => Error == SocketError.Success;
 }
 
+/// <summary>Whether a connection can be used, and otherwise why not.</summary>
+/// <param name="Ok">Whether data can be exchanged.</param>
+/// <param name="Problem">What went wrong. Null if the client just went away.</param>
+public readonly record struct OpenResult(bool Ok, string? Problem);
+
 /// <summary>
 /// A byte stream to one client. One operation may be in progress at a time;
 /// <see cref="Close"/> and <see cref="Abort"/> may be called at any moment from any thread.
@@ -18,6 +23,9 @@ public abstract class Transport : IDisposable
 
     public ClientAddress Local { get; protected init; }
 
+    /// <summary>Does what must happen before data can be exchanged, such as a TLS handshake. Call it once, first.</summary>
+    public virtual ValueTask<OpenResult> OpenAsync() => new(new OpenResult(true, null));
+
     /// <summary>Waits until data has arrived or the client has closed, without holding a buffer.</summary>
     public abstract ValueTask<IoResult> WaitForDataAsync();
 
@@ -27,7 +35,7 @@ public abstract class Transport : IDisposable
     public abstract ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data);
 
     /// <summary>Tells the client that nothing more will be sent. Data can still be received.</summary>
-    public abstract void ShutdownSend();
+    public abstract ValueTask ShutdownSendAsync();
 
     /// <summary>Closes normally and ends any operation in progress with an error.</summary>
     public abstract void Close();

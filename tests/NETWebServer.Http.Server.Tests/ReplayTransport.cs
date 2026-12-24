@@ -53,9 +53,7 @@ internal sealed class ReplayTransport : Transport, IValueTaskSource<IoResult>, I
 
     public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => Complete(new IoResult(data.Length, SocketError.Success));
 
-    public override void ShutdownSend()
-    {
-    }
+    public override ValueTask ShutdownSendAsync() => default;
 
     public override void Close()
     {

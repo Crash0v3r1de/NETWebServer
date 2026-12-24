@@ -74,7 +74,11 @@ internal sealed class PipeTransport : Transport
         }
     }
 
-    public override void ShutdownSend() => _output.Complete();
+    public override ValueTask ShutdownSendAsync()
+    {
+        _output.Complete();
+        return default;
+    }
 
     public override void Close()
     {

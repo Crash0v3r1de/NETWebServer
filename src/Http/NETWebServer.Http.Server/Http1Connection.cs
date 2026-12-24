@@ -100,6 +100,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         int requests = 0;
         try
         {
+            if (!await OpenAsync().ConfigureAwait(false))
+            {
+                return;
+            }
+
             while (true)
             {
                 bool pipelined = _start < _end;
@@ -180,9 +185,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 {
                     bool flushed = await FlushAsync().ConfigureAwait(false);
                     LogAnswered();
-                    if (flushed && !(bodyDone && _start == _end))
+                    if (flushed)
                     {
-                        await LingerAsync().ConfigureAwait(false);
+                        await EndAsync(linger: !(bodyDone && _start == _end)).ConfigureAwait(false);
                     }
 
                     return;
@@ -1050,14 +1055,41 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         return Interlocked.CompareExchange(ref _state, Active, Idle) == Idle && inTime;
     }
 
-    /// <summary>
-    /// Waits for the client to finish before closing. Closing with unread data would reset the
-    /// connection, and the client could lose the response that explains the problem.
-    /// </summary>
-    private async Task LingerAsync()
+    /// <summary>Gets the connection ready, which for TLS is the handshake.</summary>
+    private ValueTask<bool> OpenAsync()
     {
-        _transport.ShutdownSend();
+        ValueTask<OpenResult> open = _transport.OpenAsync();
+        return open.IsCompletedSuccessfully ? new ValueTask<bool>(open.Result.Ok) : WaitAsync(open);
+
+        async ValueTask<bool> WaitAsync(ValueTask<OpenResult> pending)
+        {
+            _endpoint.Timers.Schedule(_timer, _endpoint.Settings.DefaultServer.HeaderTimeoutMs);
+            OpenResult result = await pending.ConfigureAwait(false);
+            bool inTime = TimerWheel.Cancel(_timer);
+            if (!result.Ok && result.Problem is not null && _endpoint.Log.IsEnabled(LogLevel.Info))
+            {
+                _endpoint.Log.Write(LogLevel.Info, LogEvent.HandshakeFailed,
+                    $"client {_transport.Client}: the TLS handshake failed: {(_timedOut ? "it took too long" : result.Problem)}");
+            }
+
+            return result.Ok && inTime;
+        }
+    }
+
+    /// <summary>
+    /// Ends the connection in good order. With <paramref name="linger"/> it waits for the client to
+    /// finish first: closing with unread data would reset the connection, and the client could lose
+    /// the response that explains the problem.
+    /// </summary>
+    private async Task EndAsync(bool linger)
+    {
         _endpoint.Timers.Schedule(_timer, LingerMs);
+        await _transport.ShutdownSendAsync().ConfigureAwait(false);
+        if (!linger)
+        {
+            return;
+        }
+
         if (_input.IsEmpty && !_endpoint.Buffers.TryRent(BufferSize.Small, out _input))
         {
             return;

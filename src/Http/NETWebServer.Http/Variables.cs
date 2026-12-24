@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Net;
+using System.Security.Authentication;
 using System.Text;
 using NETWebServer.Core;
 using NETWebServer.Protocols.Http1;
@@ -105,6 +106,18 @@ public static class Variables
             return true;
         },
         ["hostname"] = HostName(),
+
+        ["https"] = static (e, ref w) => e.IsSecure && Bytes("on"u8, ref w),
+        ["ssl_protocol"] = static (e, ref w) => e.Tls is not null && Bytes(e.Tls.Protocol == SslProtocols.Tls13 ? "TLSv1.3"u8 : "TLSv1.2"u8, ref w),
+        ["ssl_cipher"] = static (e, ref w) => e.Tls is not null && Text(e.Tls.CipherSuite.ToString(), ref w),
+        ["ssl_server_name"] = static (e, ref w) => e.Tls?.ServerName is { } name && Text(name, ref w),
+        ["ssl_client_verify"] = static (e, ref w) => e.Tls is not null
+            && Text(e.Tls.ClientCertificate is null ? "NONE" : e.Tls.ClientProblem is { } problem ? $"FAILED:{problem}" : "SUCCESS", ref w),
+        ["ssl_client_s_dn"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(c.Subject, ref w),
+        ["ssl_client_i_dn"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(c.Issuer, ref w),
+        ["ssl_client_serial"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(c.SerialNumber, ref w),
+        ["ssl_client_fingerprint"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(c.Thumbprint.ToLowerInvariant(), ref w),
+        ["ssl_client_escaped_cert"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(Uri.EscapeDataString(c.ExportCertificatePem()), ref w),
 
         // Set by authentication, which arrives in M7.
         ["remote_user"] = static (_, ref _) => false,

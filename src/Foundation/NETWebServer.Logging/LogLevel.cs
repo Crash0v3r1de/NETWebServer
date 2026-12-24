@@ -59,6 +59,8 @@ public enum LogEvent
     ConnectionRefusedMemory = 2011,
     ConnectionError = 2020,
     ConnectionTimeout = 2021,
+    HandshakeFailed = 2030,
+    CertificateExpires = 2031,
 
     // 3000: requests
     RequestRejected = 3000,

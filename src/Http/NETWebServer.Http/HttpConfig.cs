@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using NETWebServer.Configuration;
+using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Http;
 
@@ -159,7 +160,7 @@ public sealed class ServerSettings
     private readonly Dictionary<string, LocationSettings> _named;
 
     internal ServerSettings(
-        HttpCoreSettings core, LocationSettings root, LocationTree locations, Dictionary<string, LocationSettings> named, IPhaseHandler[] handlers, int variables)
+        HttpCoreSettings core, LocationSettings root, LocationTree locations, Dictionary<string, LocationSettings> named, IPhaseHandler[] handlers, int variables, TlsServer? tls)
     {
         Name = core.ServerNames.FirstOrDefault()?.Text ?? "";
         Root = root;
@@ -170,6 +171,7 @@ public sealed class ServerSettings
         MaxHeaders = core.MaxHeaders!.Value;
         Handlers = handlers;
         VariableCount = variables;
+        Tls = tls;
         _locations = locations;
         _named = named;
     }
@@ -184,6 +186,9 @@ public sealed class ServerSettings
     public IPhaseHandler[] Handlers { get; }
 
     public int VariableCount { get; }
+
+    /// <summary>The certificate and rules for TLS, or null if the server uses none.</summary>
+    public TlsServer? Tls { get; }
 
     public long HeaderTimeoutMs { get; }
 
@@ -210,10 +215,11 @@ public sealed class HttpListenerSettings
 {
     private readonly HostNames<ServerSettings> _byName;
 
-    internal HttpListenerSettings(IPEndPoint address, int backlog, ServerSettings defaultServer, HostNames<ServerSettings> byName)
+    internal HttpListenerSettings(IPEndPoint address, int backlog, bool isSsl, ServerSettings defaultServer, HostNames<ServerSettings> byName)
     {
         Address = address;
         Backlog = backlog;
+        IsSsl = isSsl;
         DefaultServer = defaultServer;
         _byName = byName;
     }
@@ -222,8 +228,15 @@ public sealed class HttpListenerSettings
 
     public int Backlog { get; }
 
+    /// <summary>Whether clients must use TLS.</summary>
+    public bool IsSsl { get; }
+
     /// <summary>Used for unknown hosts, and for everything that happens before the host is known.</summary>
     public ServerSettings DefaultServer { get; }
+
+    /// <summary>Finds the certificate for the name in a TLS handshake.</summary>
+    public TlsServer? FindTls(string? name) =>
+        ((name is null ? null : _byName.Find(Encoding.ASCII.GetBytes(name), null)) ?? DefaultServer).Tls;
 
     /// <param name="host">A valid host without its port.</param>
     /// <param name="exchange">Receives the groups of a regular expression.</param>
@@ -252,6 +265,13 @@ public sealed class HttpConfig : IDisposable
     /// <exception cref="ResourceException">Something is not available.</exception>
     public void Activate(HttpServices services)
     {
+        ArgumentNullException.ThrowIfNull(services);
+        foreach (TlsServer server in _resources.OfType<TlsServer>().Where(s => s.NotAfter < DateTime.Now.AddDays(14)))
+        {
+            services.Log.Write(Logging.LogLevel.Warning, Logging.LogEvent.CertificateExpires,
+                $"the certificate for \"{server.Subject}\" {(server.NotAfter < DateTime.Now ? "ended" : "ends")} on {server.NotAfter:yyyy-MM-dd}");
+        }
+
         foreach (IServerResource resource in _resources.OfType<IServerResource>())
         {
             resource.Activate(services);
@@ -287,6 +307,7 @@ public sealed class HttpConfig : IDisposable
 
         http.Get<HttpCoreSettings>().UseDefaultAccessLog(config.Document.ResolvePath(Path.Combine("logs", "access.log")));
         config.Root.Inherit<HttpCoreSettings>();
+        config.Root.Inherit<TlsSettings>();
         foreach (IHttpFeature feature in features)
         {
             feature.UseDocument(config.Document, config.Root);
@@ -307,6 +328,33 @@ public sealed class HttpConfig : IDisposable
         }
 
         var servers = new List<(ServerSettings Settings, HttpCoreSettings Core)>();
+        try
+        {
+            BuildServers(http, features, openLog, variables.Count, servers, errors);
+        }
+        catch
+        {
+            servers.ForEach(s => s.Settings.Tls?.Dispose());
+            throw;
+        }
+
+        List<HttpListenerSettings> listeners = BuildListeners(servers, errors);
+        IDisposable[] resources =
+        [
+            .. servers.SelectMany(s => s.Settings.AllLocations).SelectMany(l => l.Attached).OfType<IDisposable>().Distinct(),
+            .. servers.Select(s => s.Settings.Tls).OfType<TlsServer>(),
+        ];
+        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, resources);
+    }
+
+    private static void BuildServers(
+        ConfigScope http,
+        IReadOnlyList<IHttpFeature> features,
+        Func<AccessLogSpec, AccessLog?> openLog,
+        int variables,
+        List<(ServerSettings Settings, HttpCoreSettings Core)> servers,
+        List<ConfigProblem> errors)
+    {
         foreach (ConfigScope scope in http.Children.Where(c => c.Context == "server"))
         {
             CheckLocations(scope, scope, errors);
@@ -326,15 +374,12 @@ public sealed class HttpConfig : IDisposable
             HttpCoreSettings core = scope.Get<HttpCoreSettings>();
             if (core.Listens.Count == 0)
             {
-                core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, null, scope.Directive!.Location));
+                core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, false, null, scope.Directive!.Location));
             }
 
-            servers.Add((new ServerSettings(core, root, tree, named, handlers.ToArray(), variables.Count), core));
+            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, errors) : null;
+            servers.Add((new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls), core));
         }
-
-        List<HttpListenerSettings> listeners = BuildListeners(servers, errors);
-        IDisposable[] resources = [.. servers.SelectMany(s => s.Settings.AllLocations).SelectMany(l => l.Attached).OfType<IDisposable>().Distinct()];
-        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, resources);
     }
 
     private static IEnumerable<ConfigScope> Locations(ConfigScope scope) => scope.Children.Where(c => c.Context == "location");
@@ -429,6 +474,12 @@ public sealed class HttpConfig : IDisposable
                 errors.Add(new ConfigProblem(repeated.Listen.Location, $"this server already listens on {group.Key}"));
             }
 
+            bool ssl = group.First().Listen.Ssl;
+            foreach (var different in group.Where(x => x.Listen.Ssl != ssl).Take(1))
+            {
+                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key} must use \"ssl\", or none"));
+            }
+
             var byName = new HostNames<ServerSettings>();
             foreach (var entry in group)
             {
@@ -443,7 +494,7 @@ public sealed class HttpConfig : IDisposable
 
             ServerSettings defaultServer = group.FirstOrDefault(x => x.Listen.IsDefault).Settings ?? group.First().Settings;
             int backlog = group.Select(x => x.Listen.Backlog).Max() ?? DefaultBacklog;
-            listeners.Add(new HttpListenerSettings(group.Key, backlog, defaultServer, byName));
+            listeners.Add(new HttpListenerSettings(group.Key, backlog, ssl, defaultServer, byName));
         }
 
         foreach (var wildcard in byAddress.Where(g => g.Key.Port != 0 && (g.Key.Address.Equals(IPAddress.Any) || g.Key.Address.Equals(IPAddress.IPv6Any))))

@@ -1,0 +1,295 @@
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using NETWebServer.Core;
+using NETWebServer.Http.Server.Tests;
+using NETWebServer.Http.StaticFiles;
+using NETWebServer.Net.Tls;
+using NETWebServer.Platform;
+
+namespace NETWebServer.Http.Features.Tests;
+
+public sealed class TlsTests : IDisposable
+{
+    private readonly Certificates _files = new();
+    private readonly X509Certificate2 _authority = Certificates.Authority("Test CA");
+
+    public void Dispose()
+    {
+        _authority.Dispose();
+        _files.Dispose();
+    }
+
+    private string Certificate(string name)
+    {
+        using X509Certificate2 certificate = Certificates.Issue(_authority, name);
+        return _files.Write(name, certificate, _authority);
+    }
+
+    /// <summary>The first server answers for one.example, and further ones can follow in <paramref name="more"/>.</summary>
+    private TestServer Start(string settings = "", string more = "", string? certificate = null) => new(
+        $"{certificate ?? Certificate("one.example")} server_name one.example; {settings} location /who {{ return 200 \"one $scheme $https $ssl_protocol $ssl_server_name\"; }} location /big {{ root DIR; }}",
+        more, extra: [new StaticFilesFeature()], ssl: true);
+
+    private static async Task<SslStream> Connect(TestServer server, string? name, Action<SslClientAuthenticationOptions>? change = null)
+    {
+        var client = new TcpClient { NoDelay = true };
+        await client.ConnectAsync(server.Listener!.Address);
+        var stream = new SslStream(client.GetStream());
+        var options = new SslClientAuthenticationOptions
+        {
+            TargetHost = name ?? "",
+            RemoteCertificateValidationCallback = (_, _, _, _) => true,
+        };
+        change?.Invoke(options);
+        await stream.AuthenticateAsClientAsync(options).WaitAsync(TimeSpan.FromSeconds(20));
+        return stream;
+    }
+
+    private static async Task<string> Get(SslStream stream, string host, string target = "/who", bool close = true)
+    {
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET {target} HTTP/1.1\r\nHost: {host}\r\n{(close ? "Connection: close\r\n" : "")}\r\n"));
+        if (close)
+        {
+            using var reader = new StreamReader(stream, Encoding.Latin1);
+            return await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        }
+
+        byte[] buffer = new byte[4096];
+        return Encoding.Latin1.GetString(buffer, 0, await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(20)));
+    }
+
+    private static string Body(string response) => response[(response.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..];
+
+    private static string NameOf(SslStream stream) => ((X509Certificate2)stream.RemoteCertificate!).GetNameInfo(X509NameType.SimpleName, false);
+
+    [Theory]
+    [InlineData(SslProtocols.Tls12, "TLSv1.2")]
+    [InlineData(SslProtocols.Tls13, "TLSv1.3")]
+    public async Task Serves_requests_over_tls(SslProtocols protocol, string name)
+    {
+        Assert.SkipWhen(protocol == SslProtocols.Tls13 && !SystemInfo.HasTls13, "This version of Windows has no TLS 1.3.");
+        await using TestServer server = Start();
+        using SslStream stream = await Connect(server, "One.Example", o => o.EnabledSslProtocols = protocol);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal($"one https on {name} one.example", Body(await Get(stream, "one.example", close: false)));
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+
+        Assert.StartsWith("HTTP/1.1 200", await Get(stream, "one.example"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sends_large_files_whole()
+    {
+        await using TestServer server = Start();
+        byte[] content = new byte[3_000_000];
+        new Random(1).NextBytes(content);
+        await File.WriteAllBytesAsync(Path.Combine(server.Folder, "big"), content, TestContext.Current.CancellationToken);
+        using SslStream stream = await Connect(server, "one.example");
+        Assert.Equal(content, Encoding.Latin1.GetBytes(Body(await Get(stream, "one.example", "/big"))));
+        await TestServer.Eventually(() => server.AccessLog.Contains("|200|3000000|", StringComparison.Ordinal), server.AccessLog);
+    }
+
+    [Fact]
+    public async Task The_name_chooses_the_certificate()
+    {
+        string two = Certificate("two.example");
+        await using TestServer server = Start(more: $"server {{ listen 127.0.0.1:0 ssl; {two} server_name two.example *.two.example; location / {{ return 200 two; }} }}");
+        foreach ((string? asked, string expected) in ((string?, string)[])[("one.example", "one.example"), ("two.example", "two.example"), ("a.two.example", "two.example"), ("three.example", "one.example"), (null, "one.example")])
+        {
+            using SslStream stream = await Connect(server, asked);
+            Assert.Equal(expected, NameOf(stream));
+        }
+
+        // Without client certificates the Host header may name another server, as in nginx.
+        using SslStream other = await Connect(server, "one.example");
+        Assert.Equal("two", Body(await Get(other, "two.example")));
+    }
+
+    [Fact]
+    public async Task A_server_can_refuse_unknown_names()
+    {
+        string two = Certificate("two.example");
+        await using TestServer server = Start("ssl_reject_handshake on;", $"server {{ listen 127.0.0.1:0 ssl; {two} server_name two.example; location / {{ return 200 two; }} }}");
+        await Assert.ThrowsAnyAsync<Exception>(() => Connect(server, "one.example"));
+        using SslStream stream = await Connect(server, "two.example");
+        Assert.Equal("two", Body(await Get(stream, "two.example")));
+        await TestServer.Eventually(() => server.ErrorLog.Contains("TLS handshake failed", StringComparison.Ordinal), server.ErrorLog);
+    }
+
+    [Theory]
+    [InlineData("on", "none", "400")]
+    [InlineData("on", "good", "200")]
+    [InlineData("on", "stranger", "400")]
+    [InlineData("on", "expired", "400")]
+    [InlineData("on", "server", "400")]
+    [InlineData("optional", "none", "200")]
+    [InlineData("optional", "good", "200")]
+    [InlineData("optional", "stranger", "400")]
+    [InlineData("optional_no_ca", "stranger", "200")]
+    public async Task Client_certificates_are_checked(string mode, string kind, string status)
+    {
+        _files.Write("ca", _authority);
+        using X509Certificate2 stranger = Certificates.Authority("Test CA");
+        using X509Certificate2 issued = kind switch
+        {
+            "stranger" => Certificates.Issue(stranger, "client", client: true),
+            "expired" => Certificates.Issue(_authority, "client", client: true, days: 0),
+            "server" => Certificates.Issue(_authority, "client"),
+            _ => Certificates.Issue(_authority, "client", client: true),
+        };
+        using X509Certificate2 own = Certificates.Usable(issued);
+        await using TestServer server = Start($"ssl_verify_client {mode}; ssl_client_certificate {_files.Root}/ca.pem; location /me {{ return 200 \"$ssl_client_verify $ssl_client_s_dn\"; }}");
+        for (int i = 0; i < 2; i++)
+        {
+            using SslStream stream = await Connect(server, "one.example", o => o.LocalCertificateSelectionCallback = (_, _, _, _, _) => kind == "none" ? null! : own);
+            string response = await Get(stream, "one.example", "/me");
+            Assert.Equal(status, response[9..12]);
+            if (status == "200")
+            {
+                Assert.Equal(kind switch { "none" => "NONE ", "good" => "SUCCESS CN=client", _ => "FAILED:not checked CN=client" }, Body(response));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_certificate_for_one_server_does_not_open_another()
+    {
+        _files.Write("ca", _authority);
+        string two = Certificate("two.example");
+        await using TestServer server = Start(
+            more: $"server {{ listen 127.0.0.1:0 ssl; {two} server_name two.example; ssl_verify_client on; ssl_client_certificate {_files.Root}/ca.pem; location / {{ return 200 secret; }} }}");
+        using (SslStream stream = await Connect(server, "one.example"))
+        {
+            string response = await Get(stream, "two.example");
+            Assert.Equal("421", response[9..12]);
+            Assert.DoesNotContain("secret", response, StringComparison.Ordinal);
+        }
+
+        using X509Certificate2 issued = Certificates.Issue(_authority, "client", client: true);
+        using X509Certificate2 own = Certificates.Usable(issued);
+        using SslStream allowed = await Connect(server, "two.example", o => o.LocalCertificateSelectionCallback = (_, _, _, _, _) => own);
+        Assert.Equal("secret", Body(await Get(allowed, "two.example")));
+    }
+
+    [Fact]
+    public async Task Clients_that_never_finish_a_handshake_cost_little()
+    {
+        await using TestServer server = Start("client_header_timeout 1s;");
+        var sockets = new List<TcpClient>();
+        for (int i = 0; i < 20; i++)
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(server.Listener!.Address, TestContext.Current.CancellationToken);
+            sockets.Add(client);
+            if (i % 2 == 0)
+            {
+                // The start of a client hello.
+                await client.GetStream().WriteAsync(new byte[] { 0x16, 3, 1, 1, 0, 1, 0 }, TestContext.Current.CancellationToken);
+            }
+        }
+
+        await TestServer.Eventually(() => server.Services.Handshakes.Count == 10, "only clients that sent something may use memory");
+        await TestServer.Eventually(() => server.Connections.Count == 0, "the timeout does not work");
+        Assert.Equal(0, server.Budget.UsedBy(MemoryUse.Tls));
+        Assert.Equal(0, server.Services.Handshakes.Count);
+        sockets.ForEach(s => s.Dispose());
+    }
+
+    [Fact]
+    public async Task Garbage_and_plain_http_only_end_their_own_connection()
+    {
+        await using TestServer server = Start();
+        foreach (byte[] data in (byte[][])["GET / HTTP/1.1\r\nHost: a\r\n\r\n"u8.ToArray(), new byte[500], [0x16, 3, 1, 0xFF, 0xFF, .. new byte[70000]], [0x15, 3, 3, 0, 2, 2, 40]])
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(server.Listener!.Address, TestContext.Current.CancellationToken);
+            NetworkStream stream = client.GetStream();
+            try
+            {
+                await stream.WriteAsync(data, TestContext.Current.CancellationToken);
+                client.Client.Shutdown(SocketShutdown.Send);
+                byte[] buffer = new byte[1000];
+                while (await stream.ReadAsync(buffer, TestContext.Current.CancellationToken) > 0)
+                {
+                }
+            }
+            catch (Exception e) when (e is IOException or SocketException)
+            {
+                // Closing with a reset is fine too.
+            }
+        }
+
+        using SslStream good = await Connect(server, "one.example");
+        Assert.StartsWith("HTTP/1.1 200", await Get(good, "one.example"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_full_gate_ends_the_oldest_handshake()
+    {
+        await using TestServer server = Start();
+        int max = Math.Clamp(Environment.ProcessorCount * 64, 256, 4096);
+        var sockets = new List<TcpClient>();
+        for (int i = 0; i < max; i++)
+        {
+            var client = new TcpClient();
+            await client.ConnectAsync(server.Listener!.Address, TestContext.Current.CancellationToken);
+            await client.GetStream().WriteAsync(new byte[] { 0x16, 3, 1, 1, 0, 1, 0 }, TestContext.Current.CancellationToken);
+            sockets.Add(client);
+        }
+
+        await TestServer.Eventually(() => server.Services.Handshakes.Count == max, "the gate is not full");
+        using SslStream stream = await Connect(server, "one.example");
+        Assert.StartsWith("HTTP/1.1 200", await Get(stream, "one.example"), StringComparison.Ordinal);
+        Assert.Equal(1, server.Services.Handshakes.Ended);
+        sockets.ForEach(s => s.Dispose());
+        await TestServer.Eventually(() => server.Connections.Count == 0, "connections stay open");
+    }
+
+    [Fact]
+    public void Unusable_files_are_explained()
+    {
+        using X509Certificate2 good = Certificates.Issue(_authority, "good");
+        using X509Certificate2 other = Certificates.Issue(_authority, "other");
+        using X509Certificate2 weak = Certificates.Issue(_authority, "weak", rsaBits: 1024);
+        _files.Write("good", good);
+        _files.Write("other", other);
+        _files.Write("weak", weak);
+        File.WriteAllText(_files.Root + "/empty.pem", "");
+        File.WriteAllText(_files.Root + "/locked.key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----");
+        string Problem(string certificate, string key) => Assert.Throws<TlsConfigurationException>(() => TlsServer.Create(
+            new TlsServerSettings { CertificateFile = $"{_files.Root}/{certificate}.pem", KeyFile = $"{_files.Root}/{key}.key" })).Message;
+        Assert.Contains("does not belong", Problem("good", "other"), StringComparison.Ordinal);
+        Assert.Contains("1024 bits", Problem("weak", "weak"), StringComparison.Ordinal);
+        Assert.Contains("no certificate", Problem("empty", "good"), StringComparison.Ordinal);
+        Assert.Contains("password", Problem("good", "locked"), StringComparison.Ordinal);
+        Assert.Contains("cannot read", Problem("good", "missing"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_key_that_everybody_can_read_is_refused()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Changes Linux file permissions.");
+            return;
+        }
+
+        string directives = Certificate("open.example");
+        File.SetUnixFileMode($"{_files.Root}/open.example.key", UnixFileMode.UserRead | UnixFileMode.OtherRead);
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Start(certificate: directives));
+    }
+
+    [Theory]
+    [InlineData("ssl_protocols TLSv1.1 TLSv1.2;")]
+    [InlineData("ssl_verify_client on;")]
+    [InlineData("ssl_verify_client maybe;")]
+    [InlineData("ssl_verify_depth 0;")]
+    [InlineData("ssl_client_certificate missing.pem; ssl_verify_client on;")]
+    public void Mistakes_are_found_when_the_configuration_loads(string settings) =>
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Start(settings));
+}

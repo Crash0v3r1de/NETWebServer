@@ -24,7 +24,7 @@ public enum ServerTokens
 public sealed record AccessLogSpec(string Path, LogFormat Format, LogOverflow Overflow, ValueTemplate? Condition = null);
 
 /// <summary>One <c>listen</c> directive.</summary>
-public sealed record ListenSpec(IPEndPoint Address, bool IsDefault, int? Backlog, ConfigLocation Location);
+public sealed record ListenSpec(IPEndPoint Address, bool IsDefault, bool Ssl, int? Backlog, ConfigLocation Location);
 
 /// <summary>Settings of the core HTTP directives.</summary>
 public sealed class HttpCoreSettings : IConfigSettings
@@ -58,6 +58,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("internal", ["location"], 0, 0, c => Of(c).IsInternal = true),
         new("error_page", All, 2, 64, SetErrorPage) { Repeatable = true },
         new("access_log", All, 1, 4, SetAccessLog) { Repeatable = true },
+        .. TlsSettings.Directives,
     ];
 
     public List<ListenSpec> Listens { get; } = [];
@@ -199,6 +200,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         }
 
         bool isDefault = false;
+        bool ssl = false;
         int? backlog = null;
         for (int i = 1; i < c.ArgCount; i++)
         {
@@ -207,6 +209,10 @@ public sealed class HttpCoreSettings : IConfigSettings
             {
                 isDefault = true;
             }
+            else if (option is "ssl")
+            {
+                ssl = true;
+            }
             else if (option.StartsWith("backlog=", StringComparison.Ordinal)
                 && ConfigValue.TryParseDigits(option.AsSpan(8), out long value) && value is > 0 and <= 1_000_000)
             {
@@ -214,12 +220,12 @@ public sealed class HttpCoreSettings : IConfigSettings
             }
             else
             {
-                c.Error(i, option is "ssl" or "http2" or "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
+                c.Error(i, option is "http2" or "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
                 return;
             }
         }
 
-        Of(c).Listens.Add(new ListenSpec(address!, isDefault, backlog, c.Directive.Location));
+        Of(c).Listens.Add(new ListenSpec(address!, isDefault, ssl, backlog, c.Directive.Location));
     }
 
     internal static bool TryParseAddress(string text, out IPEndPoint? address)

@@ -18,7 +18,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     private readonly HttpConfig _config;
     private readonly MemoryLog _errorLog = new(keep: true);
 
-    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null)
+    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false)
     {
         _accessLog = new MemoryLog(keepAccessLog);
         string path = Path.Combine(_directory, "test.conf");
@@ -28,7 +28,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 access_log access.log test;
                 keepalive_timeout 5s;
                 {{httpSettings}}
-                server { listen 127.0.0.1:0; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
+                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
         IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [new TestFeature()]];

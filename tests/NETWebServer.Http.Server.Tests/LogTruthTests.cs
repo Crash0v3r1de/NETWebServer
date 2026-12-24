@@ -207,9 +207,7 @@ public class LogTruthTests
             return new(new IoResult(count, last ? SocketError.ConnectionReset : SocketError.Success));
         }
 
-        public override void ShutdownSend()
-        {
-        }
+        public override ValueTask ShutdownSendAsync() => default;
 
         public override void Close()
         {

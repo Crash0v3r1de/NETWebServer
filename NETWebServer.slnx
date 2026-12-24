@@ -17,6 +17,7 @@
     <Project Path="src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
     <Project Path="src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <Project Path="src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
   </Folder>
   <Folder Name="/src/Hosts/">
     <Project Path="src/Hosts/NETWebServer.Server/NETWebServer.Server.csproj" />

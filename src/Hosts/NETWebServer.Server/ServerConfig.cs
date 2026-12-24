@@ -45,7 +45,7 @@ internal sealed class ServerConfig
         var config = new ServerConfig(result);
         var errors = new List<ConfigProblem>();
         var overflows = new Dictionary<string, AccessLogSpec>(LogFiles.Comparer);
-        config.BuildHttp(
+        using HttpConfig? tested = config.BuildHttp(
             spec =>
             {
                 if (!overflows.TryAdd(LogFiles.Identity(spec.Path), spec) && overflows[LogFiles.Identity(spec.Path)].Overflow != spec.Overflow)

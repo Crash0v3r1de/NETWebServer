@@ -1,6 +1,7 @@
 using System.Text;
 using NETWebServer.Core;
 using NETWebServer.Net;
+using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Http.Server;
@@ -101,8 +102,6 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         }
     }
 
-    public override bool IsSecure => false;
-
     public override long RequestContentLength => _parser.ContentLength;
 
     public override bool HasRequestBody => _parser.HasBody;
@@ -131,6 +130,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         OwesContinue = false;
         KeepAlive = false;
         ChunkedResponse = false;
+        Tls = transport as TlsTransport;
         Client = transport.Client;
         Local = transport.Local;
         ConnectionId = connectionId;

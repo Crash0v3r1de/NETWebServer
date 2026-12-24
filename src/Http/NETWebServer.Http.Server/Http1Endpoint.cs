@@ -1,6 +1,7 @@
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
+using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Http.Server;
 
@@ -16,11 +17,15 @@ public sealed class Http1Endpoint
         Pipeline = pipeline;
         Services = services;
         Timers = timers;
+        _tls = new TlsEndpoint(name => Settings.FindTls(name), services.Handshakes, services.Budget);
         ServerHeader = System.Text.Encoding.ASCII.GetBytes($"Server: NETWebServer/{productVersion}\r\n");
         Exchanges = new ObjectPool<Http1Exchange>(() => new Http1Exchange(settings.DefaultServer.MaxHeaders));
     }
 
     public HttpListenerSettings Settings { get; }
+
+    /// <summary>The TLS part of the listener. It chooses certificates by the names in the current settings.</summary>
+    private readonly TlsEndpoint _tls;
 
     internal RequestPipeline Pipeline { get; }
 
@@ -38,7 +43,8 @@ public sealed class Http1Endpoint
 
     internal byte[] ServerHeader { get; }
 
-    public Connection Create(Transport transport) => new Http1Connection(this, transport);
+    public Connection Create(Transport transport) =>
+        new Http1Connection(this, Settings.IsSsl ? new TlsTransport(transport, _tls) : transport);
 }
 
 /// <summary>The Date header, formatted at most once per second.</summary>

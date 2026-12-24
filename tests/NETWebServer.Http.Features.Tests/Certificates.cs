@@ -1,0 +1,63 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace NETWebServer.Http.Features.Tests;
+
+/// <summary>Makes certificates for tests and writes them as PEM files that only this account can read.</summary>
+internal sealed class Certificates : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("nws-cert-").FullName;
+
+    public Certificates()
+    {
+        Root = _folder.Replace('\\', '/');
+    }
+
+    public string Root { get; }
+
+    public static X509Certificate2 Authority(string name)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(100));
+    }
+
+    public static X509Certificate2 Issue(X509Certificate2 authority, string name, bool client = false, int days = 90, int rsaBits = 0)
+    {
+        using AsymmetricAlgorithm key = rsaBits > 0 ? RSA.Create(rsaBits) : ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        CertificateRequest request = key is RSA rsa
+            ? new CertificateRequest($"CN={name}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
+            : new CertificateRequest($"CN={name}", (ECDsa)key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(client ? "1.3.6.1.5.5.7.3.2" : "1.3.6.1.5.5.7.3.1")], false));
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddDnsName(name);
+        request.CertificateExtensions.Add(names.Build());
+        using X509Certificate2 bare = request.Create(
+            authority.SubjectName, X509SignatureGenerator.CreateForECDsa(authority.GetECDsaPrivateKey()!),
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(days), RandomNumberGenerator.GetBytes(8));
+        return key is RSA own ? bare.CopyWithPrivateKey(own) : bare.CopyWithPrivateKey((ECDsa)key);
+    }
+
+    /// <summary>Writes name.pem and name.key, and returns the directives for both.</summary>
+    public string Write(string file, X509Certificate2 certificate, params X509Certificate2[] chain)
+    {
+        File.WriteAllText(Path.Combine(_folder, file + ".pem"), string.Join('\n', chain.Prepend(certificate).Select(c => c.ExportCertificatePem())));
+        string keyFile = Path.Combine(_folder, file + ".key");
+        AsymmetricAlgorithm? key = (AsymmetricAlgorithm?)certificate.GetECDsaPrivateKey() ?? certificate.GetRSAPrivateKey();
+        File.WriteAllText(keyFile, key?.ExportPkcs8PrivateKeyPem() ?? "");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        return $"ssl_certificate {Root}/{file}.pem; ssl_certificate_key {Root}/{file}.key;";
+    }
+
+    /// <summary>A form that Schannel can use as a client.</summary>
+    public static X509Certificate2 Usable(X509Certificate2 certificate) =>
+        X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
+
+    public void Dispose() => Directory.Delete(_folder, true);
+}

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using NETWebServer.Logging;
+using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Http;
 
@@ -16,7 +17,11 @@ public class RequestPipeline(ErrorLog log)
     {
         ArgumentNullException.ThrowIfNull(exchange);
         exchange.Location = exchange.Server.Root;
-        if (exchange.Method == Protocols.Http1.HttpMethod.Connect)
+        if (exchange.Tls is { } tls && !IsClientAccepted(exchange, tls))
+        {
+            // The answer is set. Nothing else about the request matters.
+        }
+        else if (exchange.Method == Protocols.Http1.HttpMethod.Connect)
         {
             // The server is not a forward proxy.
             ErrorPages.Set(exchange, 405);
@@ -53,6 +58,33 @@ public class RequestPipeline(ErrorLog log)
                 log.Write(LogLevel.Critical, LogEvent.LogWriteFailed, "the access log failed", e);
             }
         }
+    }
+
+    /// <summary>Refuses a request whose client certificate does not satisfy the server it asks for.</summary>
+    private bool IsClientAccepted(HttpExchange exchange, TlsTransport tls)
+    {
+        TlsServer? wanted = exchange.Server.Tls;
+        if (wanted is null || wanted.ClientPolicy != tls.Server.ClientPolicy)
+        {
+            // The certificate was asked for and checked by the rules of another server.
+            log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {exchange.Client} asked for a server with other rules for client certificates than \"{tls.ServerName}\"");
+            ErrorPages.Set(exchange, 421);
+            return false;
+        }
+
+        bool refused = wanted.Verification switch
+        {
+            ClientVerification.On => !tls.IsClientVerified,
+            ClientVerification.Optional => tls.ClientProblem is not null,
+            _ => false,
+        };
+        if (refused)
+        {
+            log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {exchange.Client} sent {(tls.ClientProblem is null ? "no certificate" : "a certificate that is not valid: " + tls.ClientProblem)}");
+            ErrorPages.Set(exchange, 400);
+        }
+
+        return !refused;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

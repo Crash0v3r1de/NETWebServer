@@ -63,8 +63,6 @@ public class LogValidityTests
 
         public override ReadOnlySpan<byte> Host => default;
 
-        public override bool IsSecure => false;
-
         public override long RequestContentLength => -1;
 
         public override bool HasRequestBody => false;

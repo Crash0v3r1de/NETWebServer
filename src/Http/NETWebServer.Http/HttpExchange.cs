@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using NETWebServer.Core;
 using NETWebServer.Net;
+using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Http;
@@ -80,7 +81,10 @@ public abstract class HttpExchange
     public abstract ReadOnlySpan<byte> Host { get; }
 
     /// <summary>Whether the client used TLS.</summary>
-    public abstract bool IsSecure { get; }
+    public bool IsSecure => Tls is not null;
+
+    /// <summary>Facts about the TLS connection, or null without TLS.</summary>
+    public TlsTransport? Tls { get; protected set; }
 
     /// <summary>The body length, or -1 when it is not known in advance or there is no body.</summary>
     public abstract long RequestContentLength { get; }

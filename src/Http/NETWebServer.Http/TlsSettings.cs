@@ -1,0 +1,157 @@
+using System.Security.Authentication;
+using NETWebServer.Configuration;
+using NETWebServer.Net.Tls;
+using NETWebServer.Platform;
+
+namespace NETWebServer.Http;
+
+/// <summary>The <c>ssl_*</c> directives of one block.</summary>
+internal sealed class TlsSettings : IConfigSettings
+{
+    private static readonly string[] HttpAndServer = ["http", "server"];
+
+    private string? _certificate;
+    private string? _key;
+    private string? _authorities;
+    private SslProtocols? _protocols;
+    private ClientVerification? _verification;
+    private int? _depth;
+    private bool? _resume;
+    private bool? _reject;
+
+    public static IReadOnlyList<DirectiveSpec> Directives { get; } =
+    [
+        new("ssl_certificate", HttpAndServer, 1, 1, c => Of(c)._certificate = c.Document.ResolvePath(c.Arg(0))),
+        new("ssl_certificate_key", HttpAndServer, 1, 1, SetKey),
+        new("ssl_protocols", HttpAndServer, 1, 6, SetProtocols),
+        new("ssl_verify_client", HttpAndServer, 1, 1, SetVerification),
+        new("ssl_client_certificate", HttpAndServer, 1, 1, c => Of(c)._authorities = c.Document.ResolvePath(c.Arg(0))),
+        new("ssl_verify_depth", HttpAndServer, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
+        new("ssl_session_tickets", HttpAndServer, 1, 1, c => Of(c)._resume = c.Flag(0)),
+        new("ssl_reject_handshake", HttpAndServer, 1, 1, c => Of(c)._reject = c.Flag(0)),
+    ];
+
+    public void InheritFrom(IConfigSettings? outer)
+    {
+        var from = (TlsSettings?)outer;
+        _certificate ??= from?._certificate;
+        _key ??= from?._key;
+        _authorities ??= from?._authorities;
+        _protocols ??= from?._protocols ?? DefaultProtocols;
+        _verification ??= from?._verification ?? ClientVerification.Off;
+        _depth ??= from?._depth ?? 1;
+        _resume ??= from?._resume ?? true;
+        _reject ??= from?._reject ?? false;
+    }
+
+    /// <summary>Loads the files. Reports a problem at <paramref name="location"/> and returns null if they cannot be used.</summary>
+    public TlsServer? Load(ConfigLocation location, List<ConfigProblem> errors)
+    {
+        if (_reject != true && (_certificate is null || _key is null))
+        {
+            errors.Add(new ConfigProblem(location, $"\"listen\" with \"ssl\" needs \"{(_certificate is null ? "ssl_certificate" : "ssl_certificate_key")}\""));
+            return null;
+        }
+
+        try
+        {
+            return TlsServer.Create(new TlsServerSettings
+            {
+                CertificateFile = _certificate ?? "",
+                KeyFile = _key ?? "",
+                Protocols = _protocols!.Value,
+                AllowResume = _resume!.Value,
+                RejectHandshake = _reject!.Value,
+                Verification = _verification!.Value,
+                ClientAuthorityFile = _authorities,
+                VerificationDepth = _depth!.Value,
+            });
+        }
+        catch (TlsConfigurationException e)
+        {
+            errors.Add(new ConfigProblem(location, e.Message));
+            return null;
+        }
+    }
+
+    private static SslProtocols DefaultProtocols => SystemInfo.HasTls13 ? SslProtocols.Tls12 | SslProtocols.Tls13 : SslProtocols.Tls12;
+
+    private static TlsSettings Of(DirectiveContext context) => context.Scope.Get<TlsSettings>();
+
+    private static void SetKey(DirectiveContext context)
+    {
+        string path = context.Document.ResolvePath(context.Arg(0));
+        Of(context)._key = path;
+        try
+        {
+            switch (KeyFile.ExposureOf(path))
+            {
+                case KeyExposure.Everyone:
+                    context.Error(0, $"every account can read the private key \"{path}\"; let only the server and administrators read it");
+                    break;
+                case KeyExposure.LocalUsers:
+                    context.Warn($"all users of this computer can read the private key \"{path}\"; let only the server and administrators read it");
+                    break;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            context.Error(0, $"cannot read \"{path}\": {e.Message}");
+        }
+    }
+
+    private static void SetProtocols(DirectiveContext context)
+    {
+        var protocols = SslProtocols.None;
+        for (int i = 0; i < context.ArgCount; i++)
+        {
+            switch (context.Arg(i))
+            {
+                case "TLSv1.2":
+                    protocols |= SslProtocols.Tls12;
+                    break;
+                case "TLSv1.3":
+                    protocols |= SslProtocols.Tls13;
+                    break;
+                case "TLSv1" or "TLSv1.1" or "SSLv2" or "SSLv3":
+                    context.Error(i, $"\"{context.Arg(i)}\" is not secure and not supported");
+                    return;
+                default:
+                    context.Error(i, $"unknown protocol \"{context.Arg(i)}\"; use \"TLSv1.2\" and \"TLSv1.3\"");
+                    return;
+            }
+        }
+
+        if (!SystemInfo.HasTls13 && protocols.HasFlag(SslProtocols.Tls13))
+        {
+            if (protocols == SslProtocols.Tls13)
+            {
+                context.Error("TLS 1.3 is not available on this version of Windows, so no client could connect");
+                return;
+            }
+
+            context.Warn("TLS 1.3 is not available on this version of Windows; only TLS 1.2 is used");
+            protocols = SslProtocols.Tls12;
+        }
+
+        Of(context)._protocols = protocols;
+    }
+
+    private static void SetVerification(DirectiveContext context)
+    {
+        ClientVerification? found = context.Arg(0) switch
+        {
+            "on" => ClientVerification.On,
+            "off" => ClientVerification.Off,
+            "optional" => ClientVerification.Optional,
+            "optional_no_ca" => ClientVerification.OptionalNoCa,
+            _ => null,
+        };
+        if (found is null)
+        {
+            context.Error(0, "\"ssl_verify_client\" must be \"on\", \"off\", \"optional\" or \"optional_no_ca\"");
+        }
+
+        Of(context)._verification = found;
+    }
+}

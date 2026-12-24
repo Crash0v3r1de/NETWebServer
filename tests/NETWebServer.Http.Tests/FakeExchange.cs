@@ -43,8 +43,6 @@ internal sealed class FakeExchange : HttpExchange
 
     public override ReadOnlySpan<byte> Host => "example.com"u8;
 
-    public override bool IsSecure => false;
-
     public override long RequestContentLength => -1;
 
     public override bool HasRequestBody => false;

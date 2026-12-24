@@ -8,6 +8,7 @@ public enum MemoryUse
     Logging,
     Store,
     Compression,
+    Tls,
 }
 
 /// <summary>How close the process is to its memory budget.</summary>

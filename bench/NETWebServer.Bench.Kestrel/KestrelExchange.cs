@@ -40,8 +40,6 @@ internal sealed class KestrelExchange : HttpExchange
 
     public override ReadOnlySpan<byte> Protocol => _request.Protocol == "HTTP/1.0" ? "HTTP/1.0"u8 : "HTTP/1.1"u8;
 
-    public override bool IsSecure => false;
-
     public override long RequestContentLength => _request.Headers.ContentLength ?? -1;
 
     public override bool HasRequestBody => RequestContentLength > 0 || _request.Headers.TransferEncoding.Count > 0;
