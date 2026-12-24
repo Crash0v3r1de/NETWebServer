@@ -20,6 +20,11 @@ public interface IHttpFeature
     {
     }
 
+    /// <summary>Reports problems that can be seen only when every directive is known.</summary>
+    void Check(ConfigScope root, List<ConfigProblem> errors)
+    {
+    }
+
     /// <summary>Adds handlers that run for every request to a server, before its location is chosen.</summary>
     void AddServerHandlers(ConfigScope server, HandlerSet handlers)
     {

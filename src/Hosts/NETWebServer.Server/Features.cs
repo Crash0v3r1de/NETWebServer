@@ -1,5 +1,6 @@
 using NETWebServer.Configuration;
 using NETWebServer.Http;
+using NETWebServer.Http.Access;
 using NETWebServer.Http.Compression;
 using NETWebServer.Http.Rewrite;
 using NETWebServer.Http.StaticFiles;
@@ -12,6 +13,7 @@ internal static class Features
     public static IReadOnlyList<IHttpFeature> Http { get; } =
     [
         new RewriteFeature(),
+        new AccessFeature(),
         new CompressionFeature(),
 
         // Last, because it answers whatever no other feature has answered.

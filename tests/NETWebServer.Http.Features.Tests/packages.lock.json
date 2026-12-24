@@ -145,7 +145,20 @@
           "NETWebServer.Core": "[0.1.0, )",
           "NETWebServer.Logging": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
-          "NETWebServer.Protocols.Http1": "[0.1.0, )"
+          "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Store": "[0.1.0, )"
+        }
+      },
+      "netwebserver.http.access": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Configuration": "[0.1.0, )",
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Http": "[0.1.0, )",
+          "NETWebServer.Logging": "[0.1.0, )",
+          "NETWebServer.Net": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Store": "[0.1.0, )"
         }
       },
       "netwebserver.http.compression": {
@@ -208,6 +221,12 @@
         }
       },
       "netwebserver.protocols.http1": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
+      },
+      "netwebserver.store": {
         "type": "Project",
         "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"

@@ -4,6 +4,7 @@
     <Project Path="src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
     <Project Path="src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
     <Project Path="src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <Project Path="src/Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
   </Folder>
   <Folder Name="/src/Protocols/">
     <Project Path="src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
@@ -14,6 +15,7 @@
     <Project Path="src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
     <Project Path="src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <Project Path="src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <Project Path="src/Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
     <Project Path="src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
   </Folder>
   <Folder Name="/src/Hosts/">
@@ -31,6 +33,7 @@
     <Project Path="tests/NETWebServer.Net.Tests/NETWebServer.Net.Tests.csproj" />
     <Project Path="tests/NETWebServer.Protocols.Http1.Tests/NETWebServer.Protocols.Http1.Tests.csproj" />
     <Project Path="tests/NETWebServer.Server.Tests/NETWebServer.Server.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Store.Tests/NETWebServer.Store.Tests.csproj" />
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/NETWebServer.Bench.Common/NETWebServer.Bench.Common.csproj" />

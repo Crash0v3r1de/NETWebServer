@@ -150,6 +150,12 @@ public abstract class HttpExchange
 
     public LocationSettings Location { get; set; } = null!;
 
+    /// <summary>What <c>limit_req</c> decided.</summary>
+    public LimitStatus RateLimit { get; set; }
+
+    /// <summary>What <c>limit_conn</c> decided.</summary>
+    public LimitStatus ConnectionLimit { get; set; }
+
     /// <summary>What handlers may use besides the request itself.</summary>
     public HttpServices Services { get; protected set; } = null!;
 
@@ -629,6 +635,8 @@ public abstract class HttpExchange
         _redirects = 0;
         IsInternal = false;
         NamedLocation = null;
+        RateLimit = LimitStatus.None;
+        ConnectionLimit = LimitStatus.None;
         InErrorPage = false;
         FailedOnce = false;
         StatusOverride = 0;

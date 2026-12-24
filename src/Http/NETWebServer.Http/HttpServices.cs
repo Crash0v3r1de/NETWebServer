@@ -1,10 +1,40 @@
 using NETWebServer.Core;
 using NETWebServer.Logging;
+using NETWebServer.Store;
 
 namespace NETWebServer.Http;
 
 /// <summary>The parts of the server that handlers may use while they handle a request.</summary>
-public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, ErrorLog Log);
+public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, ErrorLog Log)
+{
+    /// <summary>The counters of request limits. They outlive a configuration.</summary>
+    public ZoneRegistry Zones { get; } = new(Budget);
+}
+
+/// <summary>
+/// Something a configuration needs only while it serves requests, for example memory. A handler
+/// attaches it with <see cref="HandlerSet.Attach"/>. It is activated once and disposed once.
+/// </summary>
+public interface IServerResource : IDisposable
+{
+    /// <exception cref="ResourceException">The configuration cannot be used.</exception>
+    void Activate(HttpServices services);
+}
+
+/// <summary>A configuration is valid but cannot run here, for example because memory is short.</summary>
+public sealed class ResourceException(string message) : Exception(message);
+
+/// <summary>What a limit decided about a request.</summary>
+public enum LimitStatus
+{
+    /// <summary>No limit has looked at it.</summary>
+    None,
+    Passed,
+    Delayed,
+    Rejected,
+    DelayedDryRun,
+    RejectedDryRun,
+}
 
 /// <summary>Work that must happen when a request has ended, for example giving back a counted place.</summary>
 public interface IRequestCleanup

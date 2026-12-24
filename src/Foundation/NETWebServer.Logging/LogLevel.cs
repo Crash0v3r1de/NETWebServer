@@ -63,4 +63,5 @@ public enum LogEvent
     // 3000: requests
     RequestRejected = 3000,
     RequestFailed = 3001,
+    RequestLimited = 3002,
 }

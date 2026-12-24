@@ -162,10 +162,20 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         }
 
         _connections = new ConnectionTable(_budget, _config.Main.Connections!.Value, http.ConnectionsPerClient);
+        var services = new HttpServices(_buffers, _budget, _log);
+        try
+        {
+            http.Activate(services);
+        }
+        catch (ResourceException e)
+        {
+            return StartFailed(e.Message);
+        }
+
         var pipeline = new RequestPipeline(_log);
         foreach (HttpListenerSettings settings in http.Listeners)
         {
-            var endpoint = new Http1Endpoint(settings, pipeline, _buffers, _budget, _timers, _log, Program.Version.Split('+')[0]);
+            var endpoint = new Http1Endpoint(settings, pipeline, services, _timers, Program.Version.Split('+')[0]);
             try
             {
                 _listeners.Add(new Listener(settings.Address, settings.Backlog, _connections, endpoint.Create, this));

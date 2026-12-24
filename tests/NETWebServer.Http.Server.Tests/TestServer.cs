@@ -42,7 +42,9 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Buffers = new BufferPool(Budget);
         Connections = new ConnectionTable(Budget, 10_000, 0);
         var log = new ErrorLog(_logs.Open(_errorLog, LogOverflow.Wait, immediate: true), LogLevel.Info);
-        Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Buffers, Budget, _timers, log, "1.0");
+        Services = new HttpServices(Buffers, Budget, log);
+        config.Activate(Services);
+        Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Services, _timers, "1.0");
         if (listen)
         {
             Listener = new Listener(config.Listeners[0].Address, 100, Connections, Endpoint.Create, this);
@@ -56,6 +58,8 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     public MemoryBudget Budget { get; }
 
     public BufferPool Buffers { get; }
+
+    public HttpServices Services { get; }
 
     public ConnectionTable Connections { get; }
 
@@ -103,6 +107,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Directory.Delete(_directory, true);
         Assert.Equal(0, Connections.Count);
         Assert.Equal(0, Buffers.Rented);
+        Assert.Equal(0, Budget.UsedBy(MemoryUse.Store));
         Assert.DoesNotContain("[crit]", ErrorLog, StringComparison.Ordinal);
     }
 

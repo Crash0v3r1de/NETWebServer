@@ -8,12 +8,14 @@
     <NwsLayer Include="NETWebServer.Core" Layer="0" />
     <NwsLayer Include="NETWebServer.Platform" Layer="1" />
     <NwsLayer Include="NETWebServer.Configuration" Layer="1" />
+    <NwsLayer Include="NETWebServer.Store" Layer="1" />
     <NwsLayer Include="NETWebServer.Logging" Layer="2" />
     <NwsLayer Include="NETWebServer.Net" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Http1" Layer="2" />
     <NwsLayer Include="NETWebServer.Http" Layer="4" />
     <NwsLayer Include="NETWebServer.Http.Server" Layer="5" />
     <NwsLayer Include="NETWebServer.Http.Rewrite" Layer="6" />
+    <NwsLayer Include="NETWebServer.Http.Access" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.StaticFiles" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Compression" Layer="6" />
     <NwsLayer Include="NETWebServer.Server" Layer="7" />

@@ -19,6 +19,13 @@ public static class Variables
             e.Client.AppendAddress(ref w);
             return true;
         },
+        ["binary_remote_addr"] = static (e, ref w) =>
+        {
+            // For IPv6 only the /64 network, because one client controls all addresses in it.
+            Span<byte> address = stackalloc byte[16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(address, e.Client.LimitKey);
+            return Bytes(e.Client.IsIPv4 ? address[12..] : address[..8], ref w);
+        },
         ["remote_port"] = static (e, ref w) => Number(e.Client.Port, ref w),
         ["server_addr"] = static (e, ref w) =>
         {
@@ -26,7 +33,7 @@ public static class Variables
             return true;
         },
         ["server_port"] = static (e, ref w) => Number(e.Local.Port, ref w),
-        ["server_name"] = static (e, ref w) => Bytes(Encoding.UTF8.GetBytes(e.Server.Name), ref w),
+        ["server_name"] = static (e, ref w) => Text(e.Server.Name, ref w),
         ["server_protocol"] = static (e, ref w) => Bytes(e.Protocol, ref w),
         ["scheme"] = static (e, ref w) => Bytes(e.IsSecure ? "https"u8 : "http"u8, ref w),
         ["host"] = static (e, ref w) => Bytes(e.Host, ref w),
@@ -139,7 +146,13 @@ public static class Variables
         return null;
     }
 
-    private static bool Bytes(ReadOnlySpan<byte> value, ref ByteWriter writer)
+    private static bool Text(string value, ref ByteWriter writer)
+    {
+        writer.Append(value);
+        return true;
+    }
+
+    private static bool Bytes(scoped ReadOnlySpan<byte> value, ref ByteWriter writer)
     {
         writer.Append(value);
         return true;

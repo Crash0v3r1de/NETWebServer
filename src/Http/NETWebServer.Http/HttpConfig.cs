@@ -248,6 +248,16 @@ public sealed class HttpConfig : IDisposable
 
     public int ConnectionsPerClient { get; }
 
+    /// <summary>Gets what the locations need to serve requests. Dispose the configuration also if this fails.</summary>
+    /// <exception cref="ResourceException">Something is not available.</exception>
+    public void Activate(HttpServices services)
+    {
+        foreach (IServerResource resource in _resources.OfType<IServerResource>())
+        {
+            resource.Activate(services);
+        }
+    }
+
     /// <summary>Frees what the locations hold, such as open files. Call it when no request uses the settings any more.</summary>
     public void Dispose()
     {
@@ -287,6 +297,7 @@ public sealed class HttpConfig : IDisposable
         foreach (IHttpFeature feature in features)
         {
             feature.DefineVariables(variables);
+            feature.Check(config.Root, errors);
         }
 
         variables.Check(errors);
