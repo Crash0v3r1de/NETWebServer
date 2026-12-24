@@ -229,6 +229,52 @@ public sealed class LoggingTests : IDisposable
     }
 
     [Fact]
+    public void A_rotation_that_was_interrupted_loses_no_file()
+    {
+        string path = PathOf("i.log");
+        for (int round = 0; round < 100; round++)
+        {
+            File.WriteAllText(path + ".rotating", string.Concat(Enumerable.Repeat("left over\n", 2000)));
+            File.WriteAllText(path, "current\n");
+            using (var output = new FileLogOutput(path, new LogRotation(MaxBytes: 5, Daily: false, Keep: 4, Compress: true)))
+            {
+                output.Write("new\n"u8);
+            }
+
+            Assert.Equal("new\n", File.ReadAllText(path));
+            Assert.Equal("current\n", Read(path + ".1.gz", true));
+            Assert.Equal(20_000, Read(path + ".2.gz", true).Length);
+            Directory.GetFiles(_directory).ToList().ForEach(File.Delete);
+        }
+    }
+
+    [Fact]
+    public void A_torn_last_line_does_not_join_the_next_entry()
+    {
+        string path = PathOf("t.log");
+        File.WriteAllText(path, "whole\ntorn by a cr");
+        using (var output = new FileLogOutput(path))
+        {
+            output.Write("next\n"u8);
+        }
+
+        Assert.Equal(["whole", "torn by a cr", "next"], File.ReadAllLines(path));
+    }
+
+    [Fact]
+    public void Entries_lost_at_shutdown_are_reported()
+    {
+        var problems = new List<string>();
+        var pump = new LogPump { OnWriteFailed = (_, e) => problems.Add(e.Message) };
+        LogChannel channel = pump.Open(new FailingOutput { Fail = true }, LogOverflow.Wait);
+        channel.Write("a\n"u8);
+        channel.Write("b\n"u8);
+        pump.Dispose();
+        Assert.Equal(2, channel.Dropped);
+        Assert.Contains(problems, p => p.StartsWith("2 entries", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Two_writers_and_an_emptied_file_tear_nothing()
     {
         string path = PathOf("two.log");

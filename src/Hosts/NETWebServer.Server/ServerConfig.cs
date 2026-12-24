@@ -44,7 +44,18 @@ internal sealed class ServerConfig
 
         var config = new ServerConfig(result);
         var errors = new List<ConfigProblem>();
-        config.BuildHttp(_ => null, errors);
+        var overflows = new Dictionary<string, AccessLogSpec>(LogFiles.Comparer);
+        config.BuildHttp(
+            spec =>
+            {
+                if (!overflows.TryAdd(LogFiles.Identity(spec.Path), spec) && overflows[LogFiles.Identity(spec.Path)].Overflow != spec.Overflow)
+                {
+                    errors.Add(new ConfigProblem(new ConfigLocation(path, 1, 1), $"\"{spec.Path}\" is already in use with a different \"overflow\" setting"));
+                }
+
+                return null;
+            },
+            errors);
         problems = errors;
         return errors.Count == 0 ? config : null;
     }

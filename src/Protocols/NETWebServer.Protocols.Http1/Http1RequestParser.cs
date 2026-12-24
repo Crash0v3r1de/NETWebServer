@@ -78,6 +78,9 @@ public sealed class Http1RequestParser
     /// <summary>The length of the head, valid after <see cref="ParseStatus.Done"/>.</summary>
     public int Consumed { get; private set; }
 
+    /// <summary>The bytes read so far. After an error: up to the end of the line that was refused.</summary>
+    public int Examined => _scanned;
+
     /// <summary>Whether any byte of a request has arrived, not counting an empty line before it.</summary>
     public bool Started { get; private set; }
 

@@ -100,7 +100,8 @@ public sealed class LogPump : IDisposable
             _thread.Join();
         }
 
-        foreach (LogChannel channel in _channels)
+        // The error log was opened first and closes last, so it can report trouble with the others.
+        foreach (LogChannel channel in _channels.Reverse())
         {
             Close(channel);
         }
@@ -279,6 +280,13 @@ public sealed class LogChannel
         {
             if (_reopen)
             {
+                // Finish a half-written entry in the old file if that is possible. If not, go on:
+                // reopening may be what frees the full disk.
+                if (_unfinished is not null)
+                {
+                    DrainStripe(_unfinished);
+                }
+
                 _reopen = false;
                 _retryAt = 0;
                 Try(_output.Reopen);
@@ -320,16 +328,22 @@ public sealed class LogChannel
         lock (_outputLock)
         {
             Drain(last: true);
+            long lost = 0;
             foreach (Stripe stripe in _stripes)
             {
                 lock (stripe)
                 {
-                    Interlocked.Add(ref _dropped, stripe.CountEntries());
+                    lost += stripe.CountEntries();
                     stripe.Release(_budget);
                 }
             }
 
             Try(_output.Dispose);
+            if (lost > 0)
+            {
+                Interlocked.Add(ref _dropped, lost);
+                _pump.Failed(this, new IOException($"{lost} entries could not be written before the log was closed and are lost"));
+            }
         }
     }
 

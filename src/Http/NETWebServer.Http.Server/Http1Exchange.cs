@@ -107,9 +107,8 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public override bool HasRequestBody => _parser.HasBody;
 
-    /// <summary>For a head that was refused or never finished: what had arrived of it.</summary>
-    public override long RequestLength =>
-        (_parser.Consumed > 0 ? _parser.Consumed : _headLength) + BodyReceived + BodyFraming;
+    /// <summary>What was read for this request. A body that no handler wanted may not have been read.</summary>
+    public override long RequestLength => _parser.Examined + BodyReceived + BodyFraming;
 
     public void Begin(Http1Connection connection, Transport transport, long connectionId, int number, bool pipelined)
     {

@@ -68,6 +68,12 @@ public sealed class FileLogOutput : LogOutput
     private Task _compression = Task.CompletedTask;
     private long _rotateAgainAt;
 
+    // The last write stored only a part, so the next one continues an entry.
+    private bool _midEntry;
+
+    // The file ends in the middle of an entry, because an earlier run was stopped there.
+    private bool _tornEnd;
+
     /// <summary>Opens the file straight away, so that a wrong path is found at startup.</summary>
     public FileLogOutput(string path, LogRotation? rotation = null, TimeProvider? time = null)
     {
@@ -75,6 +81,7 @@ public sealed class FileLogOutput : LogOutput
         _rotation = rotation;
         _time = time ?? TimeProvider.System;
         _stream = Open();
+        _tornEnd = EndsTorn();
     }
 
     public override string Name { get; }
@@ -82,11 +89,18 @@ public sealed class FileLogOutput : LogOutput
     public override void Write(ReadOnlySpan<byte> bytes)
     {
         Written = 0;
-        if (_rotation is not null && _length > 0
+        if (_rotation is not null && _length > 0 && !_midEntry
             && ((_rotation.MaxBytes > 0 && _length + bytes.Length > _rotation.MaxBytes)
                 || (_rotation.Daily && Today() != _date)))
         {
             TryRotate();
+        }
+
+        if (_tornEnd)
+        {
+            // The first new entry must not join the old one.
+            _stream.Write("\n"u8);
+            _tornEnd = false;
         }
 
         // Read each time, because another program may have emptied the file.
@@ -95,11 +109,13 @@ public sealed class FileLogOutput : LogOutput
         {
             _stream.Write(bytes);
             Written = bytes.Length;
+            _midEntry = false;
             _length = before + bytes.Length;
         }
         catch when (_stream.CanSeek)
         {
             Written = (int)Math.Clamp(_stream.Length - before, 0, bytes.Length);
+            _midEntry |= Written > 0;
             throw;
         }
     }
@@ -109,6 +125,7 @@ public sealed class FileLogOutput : LogOutput
         // The new file first: if it cannot be opened, the old one stays in use.
         FileStream old = _stream;
         _stream = Open();
+        _midEntry = false;
         old.Dispose();
     }
 
@@ -129,6 +146,26 @@ public sealed class FileLogOutput : LogOutput
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(File.GetLastWriteTimeUtc(Name), _time.LocalTimeZone))
             : Today();
         return stream;
+    }
+
+    private bool EndsTorn()
+    {
+        if (!_stream.CanSeek || _length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var file = new FileStream(Name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            file.Seek(-1, SeekOrigin.End);
+            return file.ReadByte() != '\n';
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Not readable for this account. An empty line does no harm; a joined entry would.
+            return true;
+        }
     }
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
@@ -154,9 +191,6 @@ public sealed class FileLogOutput : LogOutput
 
     private void Rotate()
     {
-        // The previous file may still be compressing; its name must be free before files move.
-        WaitForCompression();
-
         // An earlier rotation may have stopped half way. No old file is given up for a second try.
         ShiftOldFiles();
         if (File.Exists(Name))
@@ -173,6 +207,9 @@ public sealed class FileLogOutput : LogOutput
 
     private void ShiftOldFiles()
     {
+        // The last file may still be compressing. It is deleted at the end of that, so no other
+        // file may take its name before.
+        WaitForCompression();
         if (!File.Exists(Aside))
         {
             return;

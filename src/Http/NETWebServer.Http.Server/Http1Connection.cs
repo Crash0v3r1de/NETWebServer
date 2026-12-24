@@ -349,14 +349,15 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     /// <summary>Adds up what the network accepted. Returns false if the connection is broken.</summary>
     private bool CountSent(IoResult result)
     {
-        if (!result.Ok || result.Bytes <= 0)
+        // A failed operation may have sent a part first.
+        _sentTotal += Math.Max(result.Bytes, 0);
+        if (result.Ok && result.Bytes > 0)
         {
-            _sendFailed = true;
-            return false;
+            return true;
         }
 
-        _sentTotal += result.Bytes;
-        return true;
+        _sendFailed = true;
+        return false;
     }
 
     private void ReturnExchange(ref Http1Exchange? exchange)

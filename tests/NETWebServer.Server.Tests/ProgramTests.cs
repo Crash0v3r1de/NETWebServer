@@ -49,7 +49,7 @@ public sealed class ProgramTests : IDisposable
                 server { listen 127.0.0.1:0; }
             }
             """);
-        (int code, _, string error) = ServerProgram.Run("-p", _prefix);
+        (int code, _, string error) = ServerProgram.Run("-p", _prefix, "-t");
         Assert.Equal(1, code);
         Assert.Contains("already in use", error, StringComparison.Ordinal);
     }

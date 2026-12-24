@@ -103,17 +103,18 @@ public class LogTruthTests
             """;
         const string Requests = "GET /hello HTTP/1.1\r\nHost: a\r\n\r\nPOST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
             + "3\r\nabc\r\n0\r\n\r\nHEAD /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
-        int full = await RunAsync(int.MaxValue);
+        int full = await RunAsync(int.MaxValue, false);
         Assert.InRange(full, 300, 1000);
         for (int limit = 0; limit < full; limit++)
         {
-            await RunAsync(limit);
+            await RunAsync(limit, errorWithBytes: false);
+            await RunAsync(limit, errorWithBytes: true);
         }
 
-        static async Task<int> RunAsync(int limit)
+        static async Task<int> RunAsync(int limit, bool errorWithBytes)
         {
             await using var server = new TestServer(httpSettings: Format, listen: false);
-            var transport = new LimitedTransport(Encoding.ASCII.GetBytes(Requests), limit);
+            var transport = new LimitedTransport(Encoding.ASCII.GetBytes(Requests), limit, errorWithBytes);
             server.Connections.TryReserve(transport.Client);
             server.Connections.Start(server.Endpoint.Create(transport), transport.Client);
             string[][] entries = [];
@@ -140,7 +141,7 @@ public class LogTruthTests
     }
 
     [Theory]
-    [InlineData("GET /v HTTP/9.9\r\n", "R|GET /v HTTP/9.9|-|505|17")]
+    [InlineData("GET /v HTTP/9.9\r\nGET /next HTTP/1.1\r\n\r\n", "R|GET /v HTTP/9.9|-|505|17")]
     [InlineData("G\"ET /\x1b[2J HTTP/1.1\r\n", "R|G\\x22ET /\\x1B[2J HTTP/1.1|-|400|")]
     [InlineData("HEAD /h HTTP/1.1\r\n\r\n", "R|HEAD /h HTTP/1.1|HTTP/1.1|400|20")]
     public async Task Refused_requests_are_logged_as_they_came(string request, string entry)
@@ -169,12 +170,14 @@ public class LogTruthTests
     {
         private readonly byte[] _input;
         private readonly int _limit;
+        private readonly bool _errorWithBytes;
         private int _position;
 
-        public LimitedTransport(byte[] input, int limit)
+        public LimitedTransport(byte[] input, int limit, bool errorWithBytes)
         {
             _input = input;
             _limit = limit;
+            _errorWithBytes = errorWithBytes;
             Client = ClientAddress.From(new IPEndPoint(IPAddress.Loopback, 1));
             Local = Client;
         }
@@ -200,7 +203,8 @@ public class LogTruthTests
             }
 
             Sent.Write(data.Span[..count]);
-            return new(new IoResult(count, SocketError.Success));
+            bool last = _errorWithBytes && Sent.Length == _limit;
+            return new(new IoResult(count, last ? SocketError.ConnectionReset : SocketError.Success));
         }
 
         public override void ShutdownSend()
