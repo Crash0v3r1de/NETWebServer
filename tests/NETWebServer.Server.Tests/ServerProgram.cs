@@ -64,9 +64,14 @@ internal static class ServerProgram
         }
         else
         {
-            using Process kill = Process.Start("kill", ["-TERM", $"{process.Id}"]);
-            kill.WaitForExit();
+            Signal(process, "TERM");
         }
+    }
+
+    public static void Signal(Process process, string name)
+    {
+        using Process kill = Process.Start("kill", ["-" + name, $"{process.Id}"]);
+        kill.WaitForExit();
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

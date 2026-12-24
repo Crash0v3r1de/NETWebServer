@@ -63,6 +63,15 @@ public sealed class ProgramTests : IDisposable
             }
 
             Assert.True(File.Exists(pid));
+            if (!OperatingSystem.IsWindows())
+            {
+                // Neither may end the program.
+                ServerProgram.Signal(process, "USR1");
+                ServerProgram.Signal(process, "HUP");
+                await Task.Delay(300);
+                Assert.False(process.HasExited, "a signal ended the program");
+            }
+
             ServerProgram.RequestStop(process);
             Assert.True(process.WaitForExit(10_000), "the program did not stop");
             Assert.Equal(0, process.ExitCode);

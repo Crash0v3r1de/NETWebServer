@@ -3,6 +3,11 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>netwebserver</AssemblyName>
     <PublishAot>true</PublishAot>
+    <!-- Reasons and measurements: docs/spikes/06-publish-settings.md -->
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />

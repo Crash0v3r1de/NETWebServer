@@ -46,6 +46,17 @@ public static class SystemInfo
         }
     }
 
+    /// <summary>
+    /// Environment variables that change the .NET runtime or OpenSSL. They cannot be switched off,
+    /// so the server reports them. It never takes its own settings from the environment.
+    /// </summary>
+    public static IReadOnlyList<string> RuntimeOverrides =>
+    [
+        .. Environment.GetEnvironmentVariables().Keys.Cast<string>()
+            .Where(name => name.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) || name is "OPENSSL_CONF" or "OPENSSL_MODULES")
+            .Order(StringComparer.Ordinal),
+    ];
+
     /// <summary>Memory the process may use: the machine's, or less inside a container.</summary>
     public static long AvailableMemory => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
 }

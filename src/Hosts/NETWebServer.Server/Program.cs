@@ -28,6 +28,7 @@ internal static class Program
                 return 0;
         }
 
+        using Signals? signals = options.Command == Command.Run ? new Signals() : null;
         if (!SystemInfo.IsSupported)
         {
             Console.Error.WriteLine("netwebserver: this version of Windows is too old. Windows 10 version 1809 or Windows Server 2019 is needed.");
@@ -48,7 +49,7 @@ internal static class Program
 
         if (options.Command == Command.Run)
         {
-            return ServerHost.Run(config);
+            return ServerHost.Run(config, signals!);
         }
 
         foreach (ConfigProblem warning in config.Result.Warnings)
