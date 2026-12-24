@@ -105,8 +105,13 @@ public sealed class LogFormat
     /// <param name="exchange">The finished request.</param>
     /// <param name="writer">Where the entry goes.</param>
     /// <param name="scratch">Working space for one unescaped value.</param>
-    public void Write(HttpExchange exchange, ref ByteWriter writer, Span<byte> scratch)
+    /// <returns>
+    /// False if a value could not be read from this request's own data. The entry then says
+    /// <c>[invalid]</c> in its place, and the other fields are still true.
+    /// </returns>
+    public bool Write(HttpExchange exchange, ref ByteWriter writer, Span<byte> scratch)
     {
+        bool valid = true;
         foreach (Part part in _parts)
         {
             if (part.Getter is null)
@@ -116,7 +121,19 @@ public sealed class LogFormat
             }
 
             var value = new ByteWriter(scratch);
-            bool found = part.Getter(exchange, ref value);
+            bool found;
+            try
+            {
+                found = part.Getter(exchange, ref value);
+            }
+            catch (Exception)
+            {
+                // Above all a buffer that this request no longer owns. Nothing that was read is kept.
+                valid = false;
+                writer.Append("[invalid]"u8);
+                continue;
+            }
+
             if (_escaping == LogEscaping.Json)
             {
                 LogEscape.Json(ref writer, value.Written, _maxValueBytes);
@@ -130,6 +147,8 @@ public sealed class LogFormat
                 LogEscape.Text(ref writer, value.Written, _maxValueBytes);
             }
         }
+
+        return valid;
     }
 
     private static VariableGetter Redacted(string name)
@@ -156,16 +175,18 @@ public sealed class LogFormat
 /// <summary>One <c>access_log</c>: a format and the log it is written to.</summary>
 public sealed class AccessLog(LogFormat format, LogChannel channel)
 {
-    public void Write(HttpExchange exchange)
+    /// <summary>Writes the entry. Returns false if part of it could not be read and was marked.</summary>
+    public bool Write(HttpExchange exchange)
     {
         // Both buffers come from a per-thread cache, so nothing is allocated for each request.
         byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(LogChannel.MaxEntryBytes * 2);
         Span<byte> entry = buffer.AsSpan(0, LogChannel.MaxEntryBytes);
         var writer = new ByteWriter(entry[..^1]);
-        format.Write(exchange, ref writer, buffer.AsSpan(LogChannel.MaxEntryBytes));
+        bool valid = format.Write(exchange, ref writer, buffer.AsSpan(LogChannel.MaxEntryBytes));
         int length = writer.Length;
         entry[length++] = (byte)'\n';
         channel.Write(entry[..length]);
         System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        return valid;
     }
 }

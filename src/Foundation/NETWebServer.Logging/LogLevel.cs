@@ -48,6 +48,9 @@ public enum LogEvent
     MessagesSuppressed = 1102,
     LogsReopened = 1103,
 
+    /// <summary>A value in an access log entry was not the request's own. It was left out. Always a bug in the server.</summary>
+    LogEntryInvalid = 1104,
+
     // 2000: connections
     Listening = 2000,
     ListenFailed = 2001,

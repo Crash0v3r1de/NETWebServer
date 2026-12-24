@@ -10,12 +10,19 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 {
     private readonly Http1RequestParser _parser = new(maxHeaders);
     private Http1Connection? _connection;
-    private ReadOnlyMemory<byte> _head;
+
+    // Where the head is. It is read only through the lease, which refuses a buffer that was given
+    // back. Another client's data may be in it by then, and must never reach a handler or a log.
+    private BufferLease _head;
+    private int _headStart;
+    private int _headLength;
 
     // Body state, used by the connection. A mutable struct, so it must be a field.
     public ChunkedDecoder Chunks;
 
     public Http1RequestParser Parser => _parser;
+
+    private ReadOnlySpan<byte> Head => _head.Span.Slice(_headStart, _headLength);
 
     /// <summary>The buffer that holds the head, once the connection reads the body into another one.</summary>
     public BufferLease HeadLease { get; set; }
@@ -37,9 +44,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>Whether the response body is sent in chunks.</summary>
     public bool ChunkedResponse { get; set; }
 
-    public override ReadOnlySpan<byte> MethodName => _parser.MethodName.In(_head.Span);
+    public override ReadOnlySpan<byte> MethodName => _parser.MethodName.In(Head);
 
-    public override ReadOnlySpan<byte> RawTarget => _parser.Target.In(_head.Span);
+    public override ReadOnlySpan<byte> RawTarget => _parser.Target.In(Head);
 
     public override ReadOnlySpan<byte> Protocol => _parser.MinorVersion == 0 ? "HTTP/1.0"u8 : "HTTP/1.1"u8;
 
@@ -47,7 +54,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     {
         get
         {
-            ReadOnlySpan<byte> value = _parser.PathAndQuery.In(_head.Span);
+            ReadOnlySpan<byte> value = _parser.PathAndQuery.In(Head);
             return value.IsEmpty && _parser.Form == TargetForm.Absolute ? "/"u8 : value;
         }
     }
@@ -56,7 +63,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     {
         get
         {
-            ReadOnlySpan<byte> host = _parser.Host.In(_head.Span);
+            ReadOnlySpan<byte> host = _parser.Host.In(Head);
             int colon = host.LastIndexOf((byte)':');
             return colon < 0 || host[^1] == ']' ? host : host[..colon];
         }
@@ -91,14 +98,20 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         IsPipelined = pipelined;
     }
 
-    public ParseStatus Parse(ReadOnlyMemory<byte> received, int maxHeadBytes)
+    /// <summary>Parses what was received so far, which is at <paramref name="start"/> in the buffer.</summary>
+    public ParseStatus Parse(BufferLease buffer, int start, int length, int maxHeadBytes)
     {
-        _head = received;
-        return _parser.Parse(received.Span, maxHeadBytes);
+        HeadMoved(buffer, start, length);
+        return _parser.Parse(Head, maxHeadBytes);
     }
 
     /// <summary>The bytes received so far are now in another place.</summary>
-    public void HeadMoved(ReadOnlyMemory<byte> received) => _head = received;
+    public void HeadMoved(BufferLease buffer, int start, int length)
+    {
+        _head = buffer;
+        _headStart = start;
+        _headLength = length;
+    }
 
     /// <summary>Called once the head is accepted.</summary>
     public void HeadDone()
@@ -126,7 +139,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         {
             if (field.Known == name)
             {
-                value = field.Value.In(_head.Span);
+                value = field.Value.In(Head);
                 return true;
             }
         }
@@ -139,9 +152,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     {
         foreach (ref readonly HeaderField field in _parser.Headers)
         {
-            if (field.Name.Length == name.Length && Ascii.EqualsIgnoreCase(field.Name.In(_head.Span), name))
+            if (field.Name.Length == name.Length && Ascii.EqualsIgnoreCase(field.Name.In(Head), name))
             {
-                value = field.Value.In(_head.Span);
+                value = field.Value.In(Head);
                 return true;
             }
         }

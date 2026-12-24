@@ -48,7 +48,11 @@ public class RequestPipeline(ErrorLog log)
         {
             try
             {
-                accessLog.Write(exchange);
+                if (!accessLog.Write(exchange))
+                {
+                    log.Write(LogLevel.Critical, LogEvent.LogEntryInvalid,
+                        $"connection {exchange.ConnectionId}, request {exchange.ConnectionRequests}: a value was not this request's own and was left out of the access log");
+                }
             }
             catch (Exception e)
             {

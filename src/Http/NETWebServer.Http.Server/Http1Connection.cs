@@ -184,7 +184,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         bool timed = false;
         while (true)
         {
-            ParseStatus status = exchange.Parse(_input.Memory[_start.._end], server.MaxHeadBytes);
+            ParseStatus status = exchange.Parse(_input, _start, _end - _start, server.MaxHeadBytes);
             if (status != ParseStatus.NeedMore)
             {
                 if (timed)
@@ -889,7 +889,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         _start = 0;
         _end = length;
-        exchange.HeadMoved(_input.Memory[.._end]);
+        exchange.HeadMoved(_input, 0, _end);
         return true;
     }
 
