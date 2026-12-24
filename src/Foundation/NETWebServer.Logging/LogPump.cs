@@ -152,7 +152,7 @@ public sealed class LogChannel
 
     private readonly LogPump _pump;
     private readonly LogOutput _output;
-    private readonly LogOverflow _overflow;
+    private volatile LogOverflow _overflow;
     private readonly bool _immediate;
     private readonly MemoryBudget? _budget;
     private readonly Stripe[] _stripes;
@@ -194,6 +194,16 @@ public sealed class LogChannel
     public string Name => _output.Name;
 
     public LogOverflow Overflow => _overflow;
+
+    /// <summary>Changes the settings of an open log, for example after a reload.</summary>
+    public void Change(LogOverflow overflow, LogRotation? rotation)
+    {
+        _overflow = overflow;
+        lock (_outputLock)
+        {
+            _output.Rotate(rotation);
+        }
+    }
 
     /// <summary>Entries left out because the buffers were full or the log was closed.</summary>
     public long Dropped => Volatile.Read(ref _dropped);
@@ -349,11 +359,23 @@ public sealed class LogChannel
 
     private bool DrainStripe(Stripe stripe)
     {
-        while (true)
+        // Only what is there now: the waiting chunk and the one being filled. A busy log would
+        // otherwise keep this thread for ever, and no other log would be written.
+        for (int round = 0; ; round++)
         {
             ReadOnlySpan<byte> chunk;
             lock (stripe)
             {
+                if (round == 2 && !_closed)
+                {
+                    if (stripe.Used + stripe.FullLength > 0)
+                    {
+                        _pump.Signal(urgent: stripe.FullLength > 0);
+                    }
+
+                    return true;
+                }
+
                 if (stripe.FullLength == 0)
                 {
                     if (stripe.Used == 0)

@@ -172,6 +172,15 @@
           "NETWebServer.Protocols.Http1": "[0.1.0, )"
         }
       },
+      "netwebserver.http.metrics": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Configuration": "[0.1.0, )",
+          "NETWebServer.Http": "[0.1.0, )",
+          "NETWebServer.Net": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )"
+        }
+      },
       "netwebserver.http.rewrite": {
         "type": "Project",
         "dependencies": {

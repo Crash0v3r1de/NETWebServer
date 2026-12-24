@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Text;
 using NETWebServer.Configuration;
+using NETWebServer.Logging;
 using NETWebServer.Platform;
 
 namespace NETWebServer.Server;
@@ -26,9 +29,23 @@ internal static class Program
             case Command.Version:
                 Console.WriteLine($"NETWebServer {Version} ({SystemInfo.Description})");
                 return 0;
+            case Command.CheckAudit:
+                return CheckAudit(options.AuditFiles);
+            case Command.Send:
+                return Send(options);
         }
 
-        using Signals? signals = options.Command == Command.Run ? new Signals() : null;
+        if (options is { IsService: true, Command: Command.Run } && OperatingSystem.IsWindows())
+        {
+            return RunAsService(options);
+        }
+
+        using Commands? commands = options.Command == Command.Run ? new Commands() : null;
+        return Load(options, commands, new ServiceNotifier());
+    }
+
+    private static int Load(CommandLine options, Commands? commands, ServiceNotifier service)
+    {
         if (!SystemInfo.IsSupported)
         {
             Console.Error.WriteLine("netwebserver: this version of Windows is too old. Windows 10 version 1809 or Windows Server 2019 is needed.");
@@ -49,7 +66,7 @@ internal static class Program
 
         if (options.Command == Command.Run)
         {
-            return ServerHost.Run(config, signals!);
+            return ServerHost.Run(options, config, commands!, service);
         }
 
         foreach (ConfigProblem warning in config.Result.Warnings)
@@ -69,6 +86,75 @@ internal static class Program
     internal static string Version { get; } =
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
 
+    [SupportedOSPlatform("windows")]
+    private static int RunAsService(CommandLine options)
+    {
+        const string Name = "NETWebServer";
+        int result = 1;
+        try
+        {
+            WindowsService.Run(Name, service =>
+            {
+                // A service has no console. The event log is where an administrator looks if it does not start.
+                Console.SetError(new EventWriter(Name));
+                using var commands = new Commands();
+                service.StopRequested = () => commands.Add(new CommandRequest(ServerCommand.Quit, "the service manager"));
+                service.ReloadRequested = () => commands.Add(new CommandRequest(ServerCommand.Reload, "the service manager"));
+                return result = Load(options, commands, new ServiceNotifier(service));
+            });
+            return result;
+        }
+        catch (Win32Exception e)
+        {
+            Console.Error.WriteLine($"netwebserver: --service is only for the Windows service manager: {e.Message}");
+            return UsageError;
+        }
+    }
+
+    private static int Send(CommandLine options)
+    {
+        // Only the path of the socket is needed here. The server checks the rest and reports it.
+        string? problem;
+        try
+        {
+            string path = MainSettings.FindControlSocket(ConfigDocument.Load(options.ConfigPath, options.Prefix));
+            problem = path.Length == 0 ? "\"control_socket\" is off, so there is no way to reach the server" : ControlClient.Send(path, options.Signal);
+        }
+        catch (Exception e) when (e is ConfigException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            problem = e.Message;
+        }
+
+        foreach (string line in problem?.Split('\n') ?? [])
+        {
+            Console.Error.WriteLine($"netwebserver: [error] {Printable(line)}");
+        }
+
+        return problem is null ? 0 : 1;
+    }
+
+    private static int CheckAudit(IReadOnlyList<string> files)
+    {
+        var check = new AuditCheck();
+        int problems = 0;
+        try
+        {
+            foreach (string problem in files.SelectMany(check.Read))
+            {
+                problems++;
+                Console.Error.WriteLine($"netwebserver: {Printable(problem)}");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"netwebserver: {Printable(e.Message)}");
+            return 1;
+        }
+
+        Console.WriteLine($"{check.Good} entries are intact, {problems} problems were found");
+        return problems == 0 ? 0 : 1;
+    }
+
     private static void Dump(ConfigDocument document)
     {
         using Stream output = Console.OpenStandardOutput();
@@ -81,4 +167,17 @@ internal static class Program
     }
 
     private static string Printable(string text) => string.Concat(text.Select(c => char.IsControl(c) ? '?' : c));
+
+    /// <summary>Writes each message to the Windows event log.</summary>
+    [SupportedOSPlatform("windows")]
+    private sealed class EventWriter(string source) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value) => Write(value.ToString());
+
+        public override void Write(string? value) => WindowsService.WriteEvent(source, value ?? "");
+
+        public override void WriteLine(string? value) => Write(value);
+    }
 }

@@ -19,6 +19,7 @@
     <NwsLayer Include="NETWebServer.Http.Access" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.StaticFiles" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Compression" Layer="6" />
+    <NwsLayer Include="NETWebServer.Http.Metrics" Layer="6" />
     <NwsLayer Include="NETWebServer.Server" Layer="7" />
   </ItemGroup>
 

@@ -3,6 +3,9 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Hosts/NETWebServer.Server/NETWebServer.Server.csproj" ReferenceOutputAssembly="false" OutputItemType="ServerProgram" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../NETWebServer.Http.Features.Tests/Certificates.cs" Link="Certificates.cs" />
+  </ItemGroup>
   <Target Name="WriteServerPath" AfterTargets="ResolveProjectReferences" BeforeTargets="GetAssemblyAttributes">
     <ItemGroup>
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">

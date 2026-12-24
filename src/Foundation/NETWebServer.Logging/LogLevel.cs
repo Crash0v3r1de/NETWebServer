@@ -37,6 +37,10 @@ public enum LogEvent
     Started = 1001,
     Stopping = 1002,
     Stopped = 1003,
+    Reloading = 1004,
+    Reloaded = 1005,
+    ReloadFailed = 1006,
+    StartFailed = 1007,
     ConfigurationInvalid = 1010,
     ConfigurationWarning = 1011,
     PlatformLimit = 1020,
@@ -51,10 +55,15 @@ public enum LogEvent
     /// <summary>A value in an access log entry was not the request's own. It was left out. Always a bug in the server.</summary>
     LogEntryInvalid = 1104,
 
+    /// <summary>A line could not be added to the audit log.</summary>
+    AuditFailed = 1105,
+
+    ControlFailed = 1110,
+
     // 2000: connections
     Listening = 2000,
-    ListenFailed = 2001,
     AcceptFailed = 2002,
+    ListeningEnded = 2003,
     ConnectionRefusedLimit = 2010,
     ConnectionRefusedMemory = 2011,
     ConnectionError = 2020,

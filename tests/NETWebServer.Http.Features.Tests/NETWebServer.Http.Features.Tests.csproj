@@ -14,6 +14,7 @@
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Metrics/NETWebServer.Http.Metrics.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../NETWebServer.Http.Server.Tests/TestServer.cs" Link="TestServer.cs" />

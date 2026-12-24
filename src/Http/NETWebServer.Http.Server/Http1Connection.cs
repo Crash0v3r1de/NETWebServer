@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
+using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Http.Server;
@@ -34,10 +35,13 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private const int Closed = 2;
 
     private readonly Http1Endpoint _endpoint;
-    private readonly Transport _transport;
+    private Transport _transport;
     private readonly TimerNode _timer;
     private int _state = Active;
     private volatile bool _closing;
+
+    // Set by this flow before each request, and read by the search for users of old settings.
+    private volatile ListenerState? _current;
     private volatile bool _timedOut;
 
     // Received bytes that are not used yet are at _start.._end.
@@ -63,7 +67,21 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         _endpoint = endpoint;
         _transport = transport;
         _timer = new TimerNode(this);
-        _sendTimeoutMs = endpoint.Settings.DefaultServer.Root.SendTimeoutMs;
+    }
+
+    /// <summary>What the current request and those not logged yet use. An idle connection looks again before it goes on.</summary>
+    public override object? SettingsInUse => Volatile.Read(ref _state) == Active ? _current?.Settings : null;
+
+    private bool IsClosing => _closing || _endpoint.IsClosed;
+
+    private ListenerState Current => _current!;
+
+    public override void SettingsChanged()
+    {
+        if (_endpoint.IsClosed || (_current is { } current && !CanChange(current, _endpoint.Current)))
+        {
+            CloseWhenIdle();
+        }
     }
 
     public override void CloseWhenIdle()
@@ -100,6 +118,13 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         int requests = 0;
         try
         {
+            _ = UseCurrentSettings();
+            _sendTimeoutMs = Current.Settings.DefaultServer.Root.SendTimeoutMs;
+            if (Current.Tls is { } tls)
+            {
+                _transport = new TlsTransport(_transport, tls);
+            }
+
             if (!await OpenAsync().ConfigureAwait(false))
             {
                 return;
@@ -159,10 +184,15 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                     }
                 }
 
+                if (!UseCurrentSettings())
+                {
+                    return;
+                }
+
                 requests++;
-                exchange = _endpoint.Exchanges.Rent();
+                exchange = Current.Exchanges.Rent();
                 exchange.Begin(this, _endpoint.Services, _transport, Id, requests, pipelined);
-                exchange.Server = _endpoint.Settings.DefaultServer;
+                exchange.Server = Current.Settings.DefaultServer;
                 ParseStatus status = await ReadHeadAsync(exchange).ConfigureAwait(false);
                 if (status == ParseStatus.NeedMore)
                 {
@@ -219,6 +249,53 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         }
     }
 
+    // --- Settings ---
+
+    /// <summary>
+    /// Changes to the newest settings. Requests that are not logged yet still need the old ones,
+    /// so it waits for them; there are never more than a few.
+    /// Returns false if the connection must end without another answer.
+    /// </summary>
+    private bool UseCurrentSettings()
+    {
+        ListenerState next = _endpoint.Current;
+        if (ReferenceEquals(next, _current) || _unlogged > 0)
+        {
+            return true;
+        }
+
+        if (_current is { } current && !CanChange(current, next))
+        {
+            // Answer this request as the client expects, and then end.
+            _closing = true;
+            return true;
+        }
+
+        bool isNew = _current is null;
+        while (true)
+        {
+            // Announce first and look again after. Whoever frees old settings does the reverse, so
+            // either it sees this connection or this connection sees the newer settings.
+            _current = next;
+            Interlocked.MemoryBarrier();
+            ListenerState newest = _endpoint.Current;
+            if (ReferenceEquals(newest, next))
+            {
+                return true;
+            }
+
+            if (!isNew && !CanChange(next, newest))
+            {
+                return false;
+            }
+
+            next = newest;
+        }
+    }
+
+    /// <summary>A connection cannot begin or stop using TLS half way.</summary>
+    private static bool CanChange(ListenerState from, ListenerState to) => (from.Tls is null) == (to.Tls is null);
+
     // --- Requests ---
 
     /// <summary>Reads until the head is complete or refused. <see cref="ParseStatus.NeedMore"/> means the client is gone or too slow.</summary>
@@ -269,11 +346,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private async ValueTask<bool> ServeAsync(Http1Exchange exchange, int requests)
     {
         exchange.HeadDone();
-        exchange.Server = _endpoint.Settings.FindServer(exchange.Host, exchange);
+        exchange.Server = Current.Settings.FindServer(exchange.Host, exchange);
         exchange.KeepAlive = exchange.Parser.KeepAlive
             && requests < exchange.Server.KeepAliveRequests
             && exchange.Server.KeepAliveTimeoutMs > 0
-            && !_closing;
+            && !IsClosing;
 
         if (exchange.Parser.TargetIsHttps && !exchange.IsSecure)
         {
@@ -344,6 +421,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             exchange.NextAnswered = null;
             exchange.Settle(_sentTotal, _sendFailed);
             _endpoint.Pipeline.Log(exchange);
+            _endpoint.Services.Metrics.Count(exchange);
             ReturnExchange(ref exchange!);
         }
 
@@ -370,7 +448,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         exchange!.HeadLease.Return();
         exchange.HeadLease = default;
         exchange.Release();
-        _endpoint.Exchanges.Return(exchange);
+        Current.Exchanges.Return(exchange);
         exchange = null;
     }
 
@@ -746,7 +824,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             exchange.KeepAlive = false;
         }
 
-        if (_closing)
+        if (IsClosing)
         {
             exchange.KeepAlive = false;
         }
@@ -1035,7 +1113,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     private bool BeginIdle(int requests)
     {
-        ServerSettings server = _endpoint.Settings.DefaultServer;
+        ServerSettings server = Current.Settings.DefaultServer;
         _endpoint.Timers.Schedule(_timer, requests == 0 ? server.HeaderTimeoutMs : server.KeepAliveTimeoutMs);
         if (Interlocked.CompareExchange(ref _state, Idle, Active) != Active)
         {
@@ -1044,7 +1122,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         // CloseWhenIdle sets the flag first and then looks at the state; this does the reverse, so
         // a request to close is never missed.
-        return !_closing || !CloseIfIdle();
+        return !IsClosing || !CloseIfIdle();
     }
 
     private bool EndIdle()
@@ -1059,13 +1137,14 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private ValueTask<bool> OpenAsync()
     {
         ValueTask<OpenResult> open = _transport.OpenAsync();
-        return open.IsCompletedSuccessfully ? new ValueTask<bool>(open.Result.Ok) : WaitAsync(open);
+        return open.IsCompletedSuccessfully && Current.Tls is null ? new ValueTask<bool>(open.Result.Ok) : WaitAsync(open);
 
         async ValueTask<bool> WaitAsync(ValueTask<OpenResult> pending)
         {
-            _endpoint.Timers.Schedule(_timer, _endpoint.Settings.DefaultServer.HeaderTimeoutMs);
+            _endpoint.Timers.Schedule(_timer, Current.Settings.DefaultServer.HeaderTimeoutMs);
             OpenResult result = await pending.ConfigureAwait(false);
             bool inTime = TimerWheel.Cancel(_timer);
+            _endpoint.Services.Metrics.CountHandshake(result.Ok);
             if (!result.Ok && result.Problem is not null && _endpoint.Log.IsEnabled(LogLevel.Info))
             {
                 _endpoint.Log.Write(LogLevel.Info, LogEvent.HandshakeFailed,

@@ -8,11 +8,14 @@ namespace NETWebServer.Server;
 internal sealed class MainSettings : IConfigSettings
 {
     private const string Events = "events";
+    private const string Off = "off";
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
         new("error_log", [ConfigBinder.Main], 1, 2, SetErrorLog),
         new("pid", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().PidFile = c.Document.ResolvePath(c.Arg(0))),
+        new("control_socket", [ConfigBinder.Main], 1, 1, SetControlSocket),
+        new("audit_log", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().AuditLogPath = c.Arg(0) == Off ? "" : c.Document.ResolvePath(c.Arg(0))),
         new("memory_budget", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().MemoryBudget = c.Size(0, min: 16 << 20)),
         new("log_rotate", [ConfigBinder.Main], 1, 4, SetLogRotation),
         new("worker_shutdown_timeout", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().ShutdownTimeout = c.Time(0)),
@@ -29,6 +32,12 @@ internal sealed class MainSettings : IConfigSettings
     public LogLevel ErrorLogLevel { get; private set; } = LogLevel.Error;
 
     public string? PidFile { get; private set; }
+
+    /// <summary>The local socket for commands such as <c>netwebserver -s reload</c>. Empty means none, null the default.</summary>
+    public string? ControlSocket { get; private set; }
+
+    /// <summary>Where reloads and commands are recorded. Empty means nowhere, null the default.</summary>
+    public string? AuditLogPath { get; private set; }
 
     public long? MemoryBudget { get; private set; }
 
@@ -50,6 +59,27 @@ internal sealed class MainSettings : IConfigSettings
             // Leave room for TLS and the runtime, whose memory the budget only estimates.
             MemoryBudget ??= Math.Max(SystemInfo.AvailableMemory / 2, 16 << 20);
         }
+    }
+
+    /// <summary>Finds the socket without checking anything else, so that a server with a broken new configuration can still be told to stop.</summary>
+    public static string FindControlSocket(ConfigDocument document)
+    {
+        ConfigDirective? directive = document.Expand(document.Main.Directives).FirstOrDefault(d => d.Name == "control_socket" && d.Args.Count == 1);
+        return directive is null ? DefaultControlSocket(document)
+            : directive.Arg(0) == Off ? "" : document.ResolvePath(directive.Arg(0));
+    }
+
+    public static string DefaultControlSocket(ConfigDocument document) => document.ResolvePath(Path.Combine("run", "control.sock"));
+
+    private static void SetControlSocket(DirectiveContext c)
+    {
+        string path = c.Arg(0) == Off ? "" : c.Document.ResolvePath(c.Arg(0));
+        if (System.Text.Encoding.UTF8.GetByteCount(path) > LocalSocket.MaxPathBytes)
+        {
+            c.Error(0, $"the path \"{path}\" is longer than {LocalSocket.MaxPathBytes} bytes, which is the limit for sockets");
+        }
+
+        c.Scope.Get<MainSettings>().ControlSocket = path;
     }
 
     private static void SetErrorLog(DirectiveContext c)

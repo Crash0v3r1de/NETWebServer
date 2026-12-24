@@ -261,6 +261,10 @@ public sealed class HttpConfig : IDisposable
 
     public int ConnectionsPerClient { get; }
 
+    /// <summary>The certificates in use, for monitoring when they end.</summary>
+    public IEnumerable<(string Subject, DateTime NotAfter)> Certificates =>
+        _resources.OfType<TlsServer>().Where(s => s.NotAfter is not null).Select(s => (s.Subject, s.NotAfter!.Value));
+
     /// <summary>Gets what the locations need to serve requests. Dispose the configuration also if this fails.</summary>
     /// <exception cref="ResourceException">Something is not available.</exception>
     public void Activate(HttpServices services)

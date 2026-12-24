@@ -4,16 +4,33 @@ using System.Text;
 namespace NETWebServer.Platform;
 
 /// <summary>
-/// Tells systemd about the server's state (<c>Type=notify</c>). Does nothing when the server was
-/// not started by systemd.
+/// Tells the service manager about the server's state: systemd (<c>Type=notify</c>) or Windows. Does
+/// nothing when the server was not started by one.
 /// </summary>
-public sealed class ServiceNotifier
+public sealed class ServiceNotifier(WindowsService? windows = null)
 {
     private readonly string? _address = OperatingSystem.IsLinux() ? Environment.GetEnvironmentVariable("NOTIFY_SOCKET") : null;
 
-    public void Ready() => Send("READY=1");
+    public void Ready()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            windows?.Ready();
+        }
 
-    public void Stopping() => Send("STOPPING=1");
+        Send("READY=1");
+    }
+
+    /// <param name="patience">How long it may take.</param>
+    public void Stopping(TimeSpan patience)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            windows?.Stopping(patience);
+        }
+
+        Send("STOPPING=1");
+    }
 
     private void Send(string state)
     {

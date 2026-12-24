@@ -30,19 +30,24 @@ public enum MemoryPressure
 public sealed class MemoryBudget
 {
     private readonly long[] _byUse = new long[Enum.GetValues<MemoryUse>().Length];
-    private readonly long _high;
-    private readonly long _critical;
+    private long _limit;
     private long _used;
 
     public MemoryBudget(long limitBytes)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(limitBytes, 1024 * 1024);
         Limit = limitBytes;
-        _high = limitBytes / 100 * 80;
-        _critical = limitBytes / 100 * 95;
     }
 
-    public long Limit { get; }
+    /// <summary>May change while in use. A lower limit takes back nothing; it only stops growth.</summary>
+    public long Limit
+    {
+        get => Volatile.Read(ref _limit);
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1024 * 1024);
+            Volatile.Write(ref _limit, value);
+        }
+    }
 
     public long Used => Volatile.Read(ref _used);
 
@@ -51,8 +56,9 @@ public sealed class MemoryBudget
         get
         {
             long used = Used;
-            return used >= _critical ? MemoryPressure.Critical
-                : used >= _high ? MemoryPressure.High
+            long hundredth = Limit / 100;
+            return used >= hundredth * 95 ? MemoryPressure.Critical
+                : used >= hundredth * 80 ? MemoryPressure.High
                 : MemoryPressure.Normal;
         }
     }

@@ -21,11 +21,12 @@ public sealed class ConnectionTable
     public const int BytesPerConnection = 8 * 1024;
 
     private readonly MemoryBudget _budget;
-    private readonly int _maxTotal;
-    private readonly int _maxPerClient;
+    private volatile int _maxTotal;
+    private volatile int _maxPerClient;
     private readonly Shard[] _shards = [.. Enumerable.Range(0, 16).Select(_ => new Shard())];
     private readonly TaskCompletionSource _empty = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _count;
+    private readonly long[] _refused = new long[Enum.GetValues<Refusal>().Length];
     private long _nextId;
     private volatile bool _closing;
 
@@ -35,14 +36,36 @@ public sealed class ConnectionTable
     public ConnectionTable(MemoryBudget budget, int maxTotal, int maxPerClient)
     {
         _budget = budget;
+        SetLimits(maxTotal, maxPerClient);
+    }
+
+    /// <summary>Changes the limits. Open connections stay, even if there are more than allowed now.</summary>
+    public void SetLimits(int maxTotal, int maxPerClient)
+    {
         _maxTotal = maxTotal;
-        _maxPerClient = maxPerClient;
+        _maxPerClient = maxPerClient == 0 ? int.MaxValue : maxPerClient;
     }
 
     public int Count => Volatile.Read(ref _count);
 
+    /// <summary>Connections accepted since the start.</summary>
+    public long Accepted => Interlocked.Read(ref _nextId);
+
+    public long RefusedFor(Refusal reason) => Interlocked.Read(ref _refused[(int)reason]);
+
     /// <summary>Reserves a place for a client. Every success must be followed by <see cref="Start"/> or <see cref="Release"/>.</summary>
     public Refusal TryReserve(ClientAddress client)
+    {
+        Refusal refusal = Reserve(client);
+        if (refusal != Refusal.None)
+        {
+            Interlocked.Increment(ref _refused[(int)refusal]);
+        }
+
+        return refusal;
+    }
+
+    private Refusal Reserve(ClientAddress client)
     {
         if (_budget.Pressure == MemoryPressure.Critical || !_budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
         {
@@ -54,7 +77,7 @@ public sealed class ConnectionTable
         {
             refusal = Refusal.TotalLimit;
         }
-        else if (_maxPerClient > 0 && !ShardOf(client.LimitKey).TryAdd(client.LimitKey, _maxPerClient))
+        else if (!ShardOf(client.LimitKey).TryAdd(client.LimitKey, _maxPerClient))
         {
             refusal = Refusal.ClientLimit;
         }
@@ -69,10 +92,7 @@ public sealed class ConnectionTable
 
     public void Release(ClientAddress client)
     {
-        if (_maxPerClient > 0)
-        {
-            ShardOf(client.LimitKey).Subtract(client.LimitKey);
-        }
+        ShardOf(client.LimitKey).Subtract(client.LimitKey);
 
         ReleaseTotal();
     }
@@ -115,6 +135,24 @@ public sealed class ConnectionTable
         return closed;
     }
 
+    /// <summary>Tells every connection that the settings have changed.</summary>
+    public void SettingsChanged() => ForEach(c => c.SettingsChanged());
+
+    /// <summary>
+    /// Every settings object that some connection depends on. Settings that were replaced before
+    /// this call and are not in the result will never be used again.
+    /// </summary>
+    public HashSet<object> CollectSettingsInUse()
+    {
+        var used = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        foreach (Shard shard in _shards)
+        {
+            shard.CollectSettingsInUse(used);
+        }
+
+        return used;
+    }
+
     /// <summary>Lets every connection finish its current request, then aborts those that take too long.</summary>
     public async Task CloseAllAsync(TimeSpan grace)
     {
@@ -147,11 +185,7 @@ public sealed class ConnectionTable
     private void End(Connection connection)
     {
         _shards[connection.Shard].Unlink(connection);
-        if (_maxPerClient > 0)
-        {
-            ShardOf(connection.LimitKey).Subtract(connection.LimitKey);
-        }
-
+        ShardOf(connection.LimitKey).Subtract(connection.LimitKey);
         ReleaseTotal();
     }
 
@@ -254,6 +288,20 @@ public sealed class ConnectionTable
 
                 connection.Previous = null;
                 connection.Next = null;
+            }
+        }
+
+        public void CollectSettingsInUse(HashSet<object> used)
+        {
+            lock (_lock)
+            {
+                for (Connection? c = _first; c is not null; c = c.Next)
+                {
+                    if (c.SettingsInUse is { } settings)
+                    {
+                        used.Add(settings);
+                    }
+                }
             }
         }
 

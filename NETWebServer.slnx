@@ -11,6 +11,7 @@
   </Folder>
   <Folder Name="/src/Http/">
     <Project Path="src/Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
+    <Project Path="src/Http/NETWebServer.Http.Metrics/NETWebServer.Http.Metrics.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
     <Project Path="src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />

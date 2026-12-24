@@ -14,6 +14,7 @@
     <ProjectReference Include="../../Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http/NETWebServer.Http.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
@@ -21,5 +22,6 @@
     <ProjectReference Include="../../Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Http.Metrics/NETWebServer.Http.Metrics.csproj" />
   </ItemGroup>
 </Project>

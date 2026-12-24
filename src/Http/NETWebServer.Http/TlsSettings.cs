@@ -21,11 +21,11 @@ internal sealed class TlsSettings : IConfigSettings
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
-        new("ssl_certificate", HttpAndServer, 1, 1, c => Of(c)._certificate = c.Document.ResolvePath(c.Arg(0))),
+        new("ssl_certificate", HttpAndServer, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
         new("ssl_certificate_key", HttpAndServer, 1, 1, SetKey),
         new("ssl_protocols", HttpAndServer, 1, 6, SetProtocols),
         new("ssl_verify_client", HttpAndServer, 1, 1, SetVerification),
-        new("ssl_client_certificate", HttpAndServer, 1, 1, c => Of(c)._authorities = c.Document.ResolvePath(c.Arg(0))),
+        new("ssl_client_certificate", HttpAndServer, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
         new("ssl_verify_depth", HttpAndServer, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
         new("ssl_session_tickets", HttpAndServer, 1, 1, c => Of(c)._resume = c.Flag(0)),
         new("ssl_reject_handshake", HttpAndServer, 1, 1, c => Of(c)._reject = c.Flag(0)),
@@ -80,7 +80,7 @@ internal sealed class TlsSettings : IConfigSettings
 
     private static void SetKey(DirectiveContext context)
     {
-        string path = context.Document.ResolvePath(context.Arg(0));
+        string path = context.Document.ResolveConfigPath(context.Arg(0));
         Of(context)._key = path;
         try
         {

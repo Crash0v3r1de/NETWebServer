@@ -25,6 +25,11 @@ public abstract class LogOutput : IDisposable
     {
     }
 
+    /// <summary>Changes the rotation. Outputs that are not files have none.</summary>
+    public virtual void Rotate(LogRotation? rotation)
+    {
+    }
+
     public void Dispose()
     {
         Dispose(true);
@@ -60,7 +65,7 @@ public sealed record LogRotation(long MaxBytes, bool Daily, int Keep, bool Compr
 /// <summary>A log file with built-in rotation.</summary>
 public sealed class FileLogOutput : LogOutput
 {
-    private readonly LogRotation? _rotation;
+    private LogRotation? _rotation;
     private readonly TimeProvider _time;
     private FileStream _stream;
     private long _length;
@@ -119,6 +124,8 @@ public sealed class FileLogOutput : LogOutput
             throw;
         }
     }
+
+    public override void Rotate(LogRotation? rotation) => _rotation = rotation;
 
     public override void Reopen()
     {

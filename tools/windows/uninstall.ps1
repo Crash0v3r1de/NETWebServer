@@ -1,0 +1,56 @@
+<#
+.SYNOPSIS
+Removes the NETWebServer service and program.
+
+.DESCRIPTION
+The data directory with the configuration, keys, logs and web pages is kept, unless -RemoveData is
+given. Run it as administrator, or with -WhatIf to see what it does.
+#>
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+param(
+    [string]$ProgramDirectory = (Join-Path $env:ProgramFiles 'NETWebServer'),
+    [string]$DataDirectory = (Join-Path $env:ProgramData 'NETWebServer'),
+    [switch]$RemoveData
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$service = 'NETWebServer'
+
+$identity = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (-not $WhatIfPreference -and -not $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this as administrator, or use -WhatIf to see what it does.'
+}
+
+if (Get-Service -Name $service -ErrorAction SilentlyContinue) {
+    if ($PSCmdlet.ShouldProcess($service, 'Stop and delete the service')) {
+        Stop-Service -Name $service
+        & sc.exe delete $service | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "sc.exe delete failed with code $LASTEXITCODE"
+        }
+    }
+}
+
+Get-NetFirewallRule -Name 'NETWebServer-TCP-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -Confirm:$false
+
+# Only what the installer put there, in case the directory was chosen badly.
+$program = Join-Path $ProgramDirectory 'netwebserver.exe'
+if (Test-Path -LiteralPath $program) {
+    Remove-Item -LiteralPath $program
+    if (-not (Get-ChildItem -LiteralPath $ProgramDirectory -Force)) {
+        Remove-Item -LiteralPath $ProgramDirectory -Confirm:$false
+    }
+}
+
+if ($RemoveData) {
+    foreach ($name in 'conf', 'logs', 'run', 'html') {
+        $path = Join-Path $DataDirectory $name
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse
+        }
+    }
+}
+else {
+    Write-Host "Kept: $DataDirectory. Use -RemoveData to delete it."
+}

@@ -16,6 +16,14 @@ public abstract class Connection
 
     internal int Shard { get; set; }
 
+    /// <summary>The settings that the current work depends on, or null while the connection waits for a request.</summary>
+    public virtual object? SettingsInUse => null;
+
+    /// <summary>Called after the server's settings have changed. A connection that cannot continue under them must end.</summary>
+    public virtual void SettingsChanged()
+    {
+    }
+
     /// <summary>Serves the connection until it ends. Must handle its own errors and close the transport.</summary>
     protected internal abstract Task RunAsync();
 

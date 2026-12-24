@@ -73,6 +73,42 @@ public sealed class LoggingTests : IDisposable
     }
 
     [Fact]
+    public async Task A_busy_log_does_not_hold_up_the_others()
+    {
+        using var pump = new LogPump();
+        LogChannel busy = pump.Open(new FileLogOutput(PathOf("busy.log")), LogOverflow.Wait);
+        using var stop = new CancellationTokenSource();
+        Task[] writers = [.. Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                busy.Write("a line that keeps the log thread busy all the time\n"u8);
+            }
+        }))];
+        try
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                LogChannel other = pump.Open(new FileLogOutput(PathOf("other.log")), LogOverflow.Drop, immediate: true);
+                other.Write("x\n"u8);
+                await Task.Run(() => busy.Change(LogOverflow.Wait, null), TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                for (int wait = 0; wait < 200 && new FileInfo(PathOf("other.log")).Length < 2 * (i + 1); wait++)
+                {
+                    await Task.Delay(20, TestContext.Current.CancellationToken);
+                }
+
+                Assert.Equal(2 * (i + 1), new FileInfo(PathOf("other.log")).Length);
+                pump.Close(other);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Task.WhenAll(writers);
+        }
+    }
+
+    [Fact]
     public async Task A_stuck_disk_drops_and_counts_but_never_blocks()
     {
         var output = new StuckOutput();

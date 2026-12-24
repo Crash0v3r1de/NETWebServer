@@ -11,6 +11,8 @@ public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, Error
     /// <summary>The counters of request limits. They outlive a configuration.</summary>
     public ZoneRegistry Zones { get; } = new(Budget);
 
+    public ServerMetrics Metrics { get; } = new();
+
     /// <summary>Limits the TLS handshakes of all listeners together.</summary>
     public HandshakeGate Handshakes { get; } = new(Math.Clamp(Environment.ProcessorCount * 64, 256, 4096));
 }
