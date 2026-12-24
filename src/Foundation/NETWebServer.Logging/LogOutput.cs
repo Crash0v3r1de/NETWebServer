@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using NETWebServer.Platform;
 
 namespace NETWebServer.Logging;
 
@@ -7,6 +8,15 @@ namespace NETWebServer.Logging;
 public abstract class LogOutput : IDisposable
 {
     public abstract string Name { get; }
+
+    /// <summary>
+    /// After <see cref="Write"/> threw: how many of its bytes were stored anyway. The caller
+    /// continues from there, so that no entry is torn or written twice.
+    /// </summary>
+    public int Written { get; protected set; }
+
+    /// <summary>Told about a problem that did not stop the write, such as a failed rotation.</summary>
+    internal Action<Exception>? Problem { get; set; }
 
     public abstract void Write(ReadOnlySpan<byte> bytes);
 
@@ -56,6 +66,7 @@ public sealed class FileLogOutput : LogOutput
     private long _length;
     private DateOnly _date;
     private Task _compression = Task.CompletedTask;
+    private long _rotateAgainAt;
 
     /// <summary>Opens the file straight away, so that a wrong path is found at startup.</summary>
     public FileLogOutput(string path, LogRotation? rotation = null, TimeProvider? time = null)
@@ -70,27 +81,35 @@ public sealed class FileLogOutput : LogOutput
 
     public override void Write(ReadOnlySpan<byte> bytes)
     {
+        Written = 0;
         if (_rotation is not null && _length > 0
             && ((_rotation.MaxBytes > 0 && _length + bytes.Length > _rotation.MaxBytes)
                 || (_rotation.Daily && Today() != _date)))
         {
-            Rotate();
+            TryRotate();
         }
 
-        if (!_stream.CanWrite)
+        // Read each time, because another program may have emptied the file.
+        long before = _stream.CanSeek ? _stream.Length : 0;
+        try
         {
-            // An earlier rotation or reopen failed half way. Try again with each write.
-            _stream = Open();
+            _stream.Write(bytes);
+            Written = bytes.Length;
+            _length = before + bytes.Length;
         }
-
-        _stream.Write(bytes);
-        _length += bytes.Length;
+        catch when (_stream.CanSeek)
+        {
+            Written = (int)Math.Clamp(_stream.Length - before, 0, bytes.Length);
+            throw;
+        }
     }
 
     public override void Reopen()
     {
-        _stream.Dispose();
+        // The new file first: if it cannot be opened, the old one stays in use.
+        FileStream old = _stream;
         _stream = Open();
+        old.Dispose();
     }
 
     protected override void Dispose(bool disposing)
@@ -104,21 +123,8 @@ public sealed class FileLogOutput : LogOutput
 
     private FileStream Open()
     {
-        var options = new FileStreamOptions
-        {
-            Mode = FileMode.Append,
-            Access = FileAccess.Write,
-            Share = FileShare.ReadWrite | FileShare.Delete,
-            BufferSize = 0,
-        };
-        if (!OperatingSystem.IsWindows())
-        {
-            // Logs contain addresses and URLs: not readable by everyone.
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
-        }
-
-        var stream = new FileStream(Name, options);
-        _length = stream.Length;
+        FileStream stream = AppendFile.Open(Name);
+        _length = stream.CanSeek ? stream.Length : 0;
         _date = _length > 0
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(File.GetLastWriteTimeUtc(Name), _time.LocalTimeZone))
             : Today();
@@ -127,44 +133,79 @@ public sealed class FileLogOutput : LogOutput
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
 
+    /// <summary>A failed rotation must never stop logging: the entries go to the current file, and it is tried again later.</summary>
+    private void TryRotate()
+    {
+        if (_time.GetTimestamp() < _rotateAgainAt)
+        {
+            return;
+        }
+
+        try
+        {
+            Rotate();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _rotateAgainAt = _time.GetTimestamp() + 10 * _time.TimestampFrequency;
+            Problem?.Invoke(new IOException($"rotation failed, logging continues in the current file: {e.Message}", e));
+        }
+    }
+
     private void Rotate()
     {
         // The previous file may still be compressing; its name must be free before files move.
         WaitForCompression();
-        _stream.Dispose();
-        try
-        {
-            for (int i = _rotation!.Keep; i >= 1; i--)
-            {
-                foreach (string suffix in (ReadOnlySpan<string>)["", ".gz"])
-                {
-                    string from = i == 1 ? Name + suffix : Old(i - 1) + suffix;
-                    if (i == 1 && suffix.Length > 0)
-                    {
-                        continue;
-                    }
 
-                    if (File.Exists(from))
-                    {
-                        File.Delete(Old(i));
-                        File.Delete(Old(i) + ".gz");
-                        File.Move(from, Old(i) + suffix);
-                    }
+        // An earlier rotation may have stopped half way. No old file is given up for a second try.
+        ShiftOldFiles();
+        if (File.Exists(Name))
+        {
+            File.Move(Name, Aside);
+        }
+
+        Reopen();
+        ShiftOldFiles();
+    }
+
+    /// <summary>The name of the current file while the older ones are moved out of the way.</summary>
+    private string Aside => Name + ".rotating";
+
+    private void ShiftOldFiles()
+    {
+        if (!File.Exists(Aside))
+        {
+            return;
+        }
+
+        if (_rotation!.Keep == 0)
+        {
+            File.Delete(Aside);
+            return;
+        }
+
+        // Only as far as the first free number, so that a repeated attempt does not push files out.
+        int free = 1;
+        while (free < _rotation.Keep && (File.Exists(Old(free)) || File.Exists(Old(free) + ".gz")))
+        {
+            free++;
+        }
+
+        File.Delete(Old(free));
+        File.Delete(Old(free) + ".gz");
+        for (int i = free; i > 1; i--)
+        {
+            foreach (string suffix in (ReadOnlySpan<string>)["", ".gz"])
+            {
+                if (File.Exists(Old(i - 1) + suffix))
+                {
+                    File.Move(Old(i - 1) + suffix, Old(i) + suffix);
                 }
             }
-
-            if (_rotation.Keep == 0)
-            {
-                File.Delete(Name);
-            }
-        }
-        finally
-        {
-            // Whatever happened to the old files, keep logging.
-            _stream = Open();
         }
 
-        if (_rotation.Compress && _rotation.Keep > 0)
+        File.Move(Aside, Old(1));
+        if (_rotation.Compress)
         {
             string path = Old(1);
             _compression = Task.Run(() => Compress(path));

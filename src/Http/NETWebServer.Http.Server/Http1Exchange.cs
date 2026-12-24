@@ -32,6 +32,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public long BodyReceived { get; set; }
 
+    /// <summary>Bytes received for the body that are not data: chunk sizes, line ends and trailers.</summary>
+    public long BodyFraming { get; set; }
+
     public long BodyStartedAt { get; set; }
 
     public bool BodyDone { get; set; }
@@ -44,11 +47,40 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>Whether the response body is sent in chunks.</summary>
     public bool ChunkedResponse { get; set; }
 
+    /// <summary>Where the response starts in all the bytes of the connection.</summary>
+    public long ResponseStart { get; set; }
+
+    /// <summary>Whether the whole response was produced. It may still fail to be sent.</summary>
+    public bool Completed { get; set; }
+
+    /// <summary>The next request in line for the log.</summary>
+    public Http1Exchange? NextAnswered { get; set; }
+
+    /// <summary>Body bytes passed on for sending. What was sent is known only at the end.</summary>
+    public long BodyBytesQueued { get; private set; }
+
+    private long FramingQueued { get; set; }
+
+    private long HeadQueued { get; set; }
+
     public override ReadOnlySpan<byte> MethodName => _parser.MethodName.In(Head);
 
     public override ReadOnlySpan<byte> RawTarget => _parser.Target.In(Head);
 
-    public override ReadOnlySpan<byte> Protocol => _parser.MinorVersion == 0 ? "HTTP/1.0"u8 : "HTTP/1.1"u8;
+    /// <summary>Empty when the request line was refused, because the version is not known then.</summary>
+    public override ReadOnlySpan<byte> Protocol => _parser.MethodName.Length == 0 ? default
+        : _parser.MinorVersion == 0 ? "HTTP/1.0"u8 : "HTTP/1.1"u8;
+
+    public override ReadOnlySpan<byte> RawRequestLine
+    {
+        get
+        {
+            ReadOnlySpan<byte> line = Head.StartsWith("\r\n"u8) ? Head[2..] : Head;
+            int end = line.IndexOf((byte)'\n');
+            line = end < 0 ? line : line[..end];
+            return line.EndsWith("\r"u8) ? line[..^1] : line;
+        }
+    }
 
     public override ReadOnlySpan<byte> PathAndQuery
     {
@@ -75,7 +107,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public override bool HasRequestBody => _parser.HasBody;
 
-    public override long RequestLength => _parser.Consumed + BodyReceived;
+    /// <summary>For a head that was refused or never finished: what had arrived of it.</summary>
+    public override long RequestLength =>
+        (_parser.Consumed > 0 ? _parser.Consumed : _headLength) + BodyReceived + BodyFraming;
 
     public void Begin(Http1Connection connection, Transport transport, long connectionId, int number, bool pipelined)
     {
@@ -85,6 +119,12 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         _head = default;
         HeadLease = default;
         BodyReceived = 0;
+        BodyFraming = 0;
+        ResponseStart = 0;
+        Completed = false;
+        BodyBytesQueued = 0;
+        FramingQueued = 0;
+        HeadQueued = 0;
         BodyRemaining = 0;
         BodyStartedAt = 0;
         BodyDone = true;
@@ -113,10 +153,13 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         _headLength = length;
     }
 
+    /// <summary>A refused request may have a known method. An answer to HEAD must not have a body.</summary>
+    public void MethodKnown() => Method = _parser.Method;
+
     /// <summary>Called once the head is accepted.</summary>
     public void HeadDone()
     {
-        Method = _parser.Method;
+        MethodKnown();
         BodyDone = !_parser.HasBody;
         BodyRemaining = Math.Max(_parser.ContentLength, 0);
         OwesContinue = _parser.ExpectsContinue && !BodyDone;
@@ -169,9 +212,34 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public void MarkStarted() => HasStarted = true;
 
-    public void CountSent(int head, long body, int framing = 0)
+    public void CountQueued(int head, long body, int framing = 0)
     {
-        BytesSent += head + body + framing;
-        BodyBytesSent += body;
+        HeadQueued += head;
+        BodyBytesQueued += body;
+        FramingQueued += framing;
+    }
+
+    /// <summary>
+    /// Makes status and byte counts say what really happened. "Sent" means accepted by the operating
+    /// system for sending; no server can know what the client's program read.
+    /// </summary>
+    /// <param name="sentTotal">All bytes of the connection that were accepted.</param>
+    /// <param name="sendFailed">Whether sending failed, usually because the client is gone.</param>
+    public void Settle(long sentTotal, bool sendFailed)
+    {
+        long queued = HeadQueued + BodyBytesQueued + FramingQueued;
+        BytesSent = queued == 0 ? 0 : Math.Clamp(sentTotal - ResponseStart, 0, queued);
+        IsComplete = Completed && BytesSent == queued;
+
+        // After a cut the framing before it is not known exactly; the count is never too high.
+        BodyBytesSent = BytesSent == queued
+            ? BodyBytesQueued
+            : Math.Clamp(BytesSent - HeadQueued - FramingQueued, 0, BodyBytesQueued);
+        if (BytesSent == 0 && Status != 408)
+        {
+            // No answer left the server, so the entry must not claim one. 499 is nginx's code for a
+            // client that closed the connection first.
+            Status = sendFailed ? 499 : 503;
+        }
     }
 }

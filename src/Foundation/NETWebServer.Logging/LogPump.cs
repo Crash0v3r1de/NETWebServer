@@ -36,7 +36,11 @@ public sealed class LogPump : IDisposable
     /// <summary>Called on the log thread when an output fails. It must not write to the failing log.</summary>
     public Action<LogChannel, Exception>? OnWriteFailed { get; set; }
 
-    /// <summary>Creates a log. The pump owns the output and closes it.</summary>
+    /// <summary>
+    /// Creates a log. The pump owns the output and closes it. The buffers are reserved now, so that
+    /// clients cannot use up the memory that is needed to log what they did.
+    /// </summary>
+    /// <exception cref="IOException">The memory budget is too small.</exception>
     /// <param name="output">Where the entries go.</param>
     /// <param name="overflow">What to do when the buffers are full.</param>
     /// <param name="stripes">More stripes reduce waiting between threads, but entries may be slightly out of order.</param>
@@ -119,14 +123,16 @@ public sealed class LogPump : IDisposable
     private void Run()
     {
         // The thread sleeps while nothing is logged, so an idle server does no work.
+        bool waiting = false;
         while (!_stopping)
         {
-            _hasData.WaitOne();
+            _hasData.WaitOne(waiting ? LogChannel.RetryMs : Timeout.Infinite);
             _urgent.Wait(BatchDelayMs);
             _urgent.Reset();
+            waiting = false;
             foreach (LogChannel channel in _channels)
             {
-                channel.Drain();
+                waiting |= !channel.Drain();
             }
         }
     }
@@ -140,6 +146,9 @@ public sealed class LogChannel
     /// <summary>The longest entry. Longer ones are cut off.</summary>
     public const int MaxEntryBytes = 32 * 1024;
 
+    /// <summary>How long to wait before writing to a failed output again.</summary>
+    internal const int RetryMs = 1000;
+
     private readonly LogPump _pump;
     private readonly LogOutput _output;
     private readonly LogOverflow _overflow;
@@ -151,6 +160,12 @@ public sealed class LogChannel
     private long _failedWrites;
     private volatile bool _reopen;
     private volatile bool _closed;
+
+    // Used only while holding the output lock. A stripe whose write stopped half way goes first
+    // when the output works again, because the rest of its entry must follow directly.
+    private Stripe? _unfinished;
+    private bool _failing;
+    private long _retryAt;
 
     internal LogChannel(LogPump pump, LogOutput output, LogOverflow overflow, int stripes, bool immediate, MemoryBudget? budget)
     {
@@ -165,14 +180,24 @@ public sealed class LogChannel
         {
             _stripes[i] = new Stripe();
         }
+
+        if (!_stripes[0].Prepare(budget))
+        {
+            output.Dispose();
+            throw new IOException($"memory_budget is too small for the buffers of \"{output.Name}\"");
+        }
+
+        output.Problem = e => pump.Failed(this, e);
     }
 
     public string Name => _output.Name;
 
+    public LogOverflow Overflow => _overflow;
+
     /// <summary>Entries left out because the buffers were full or the log was closed.</summary>
     public long Dropped => Volatile.Read(ref _dropped);
 
-    /// <summary>Batches the output refused, for example because the disk was full.</summary>
+    /// <summary>Failed attempts to write, for example because the disk was full. The entries are kept and tried again.</summary>
     public long FailedWrites => Volatile.Read(ref _failedWrites);
 
     /// <summary>Adds one entry, which must include its line break. Returns false if it was dropped.</summary>
@@ -187,11 +212,19 @@ public sealed class LogChannel
         bool wasEmpty;
         bool full = false;
         Monitor.Enter(stripe);
+        if (!_closed && !stripe.Prepare(_budget))
+        {
+            // Memory is short. The first stripe always has its buffers.
+            Monitor.Exit(stripe);
+            stripe = _stripes[0];
+            Monitor.Enter(stripe);
+        }
+
         try
         {
             while (true)
             {
-                if (_closed || !stripe.Prepare(_budget))
+                if (_closed)
                 {
                     Interlocked.Increment(ref _dropped);
                     return false;
@@ -239,20 +272,37 @@ public sealed class LogChannel
 
     internal void RequestReopen() => _reopen = true;
 
-    internal void Drain()
+    /// <summary>Writes what is waiting. Returns false if the output failed and must be tried again.</summary>
+    internal bool Drain(bool last = false)
     {
         lock (_outputLock)
         {
             if (_reopen)
             {
                 _reopen = false;
+                _retryAt = 0;
                 Try(_output.Reopen);
+            }
+
+            if (!last && Environment.TickCount64 < _retryAt)
+            {
+                return false;
+            }
+
+            if (_unfinished is not null && !DrainStripe(_unfinished))
+            {
+                return false;
             }
 
             foreach (Stripe stripe in _stripes)
             {
-                DrainStripe(stripe);
+                if (!DrainStripe(stripe))
+                {
+                    return false;
+                }
             }
+
+            return true;
         }
     }
 
@@ -269,11 +319,12 @@ public sealed class LogChannel
 
         lock (_outputLock)
         {
-            Drain();
+            Drain(last: true);
             foreach (Stripe stripe in _stripes)
             {
                 lock (stripe)
                 {
+                    Interlocked.Add(ref _dropped, stripe.CountEntries());
                     stripe.Release(_budget);
                 }
             }
@@ -282,41 +333,52 @@ public sealed class LogChannel
         }
     }
 
-    private void DrainStripe(Stripe stripe)
+    private bool DrainStripe(Stripe stripe)
     {
         while (true)
         {
-            byte[] chunk;
-            int length;
+            ReadOnlySpan<byte> chunk;
             lock (stripe)
             {
                 if (stripe.FullLength == 0)
                 {
                     if (stripe.Used == 0)
                     {
-                        return;
+                        return true;
                     }
 
                     stripe.Swap();
                 }
 
-                chunk = stripe.Full!;
-                length = stripe.FullLength;
+                chunk = stripe.Full.AsSpan(stripe.FullStart, stripe.FullLength - stripe.FullStart);
             }
 
             // Written outside the stripe's lock: requests keep filling the other chunk meanwhile.
             try
             {
-                _output.Write(chunk.AsSpan(0, length));
+                _output.Write(chunk);
+                _failing = false;
+                _unfinished = null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
             {
+                // Keep the rest and go on from there later. New entries wait or are dropped, as chosen.
+                stripe.FullStart += Math.Clamp(_output.Written, 0, chunk.Length);
+                _unfinished = stripe;
+                _retryAt = Environment.TickCount64 + RetryMs;
                 Interlocked.Increment(ref _failedWrites);
-                _pump.Failed(this, e);
+                if (!_failing)
+                {
+                    _failing = true;
+                    _pump.Failed(this, e);
+                }
+
+                return false;
             }
 
             lock (stripe)
             {
+                stripe.FullStart = 0;
                 stripe.FullLength = 0;
                 Monitor.PulseAll(stripe);
             }
@@ -345,6 +407,9 @@ public sealed class LogChannel
         public byte[]? Full;
         public int FullLength;
 
+        /// <summary>Where to go on after a write that stored only a part.</summary>
+        public int FullStart;
+
         /// <summary>Creates the chunks on first use, so unused stripes cost nothing.</summary>
         public bool Prepare(MemoryBudget? budget)
         {
@@ -362,6 +427,9 @@ public sealed class LogChannel
             Full = GC.AllocateUninitializedArray<byte>(ChunkBytes);
             return true;
         }
+
+        public int CountEntries() => Active is null ? 0
+            : Active.AsSpan(0, Used).Count((byte)'\n') + Full.AsSpan(FullStart, FullLength - FullStart).Count((byte)'\n');
 
         public void Swap()
         {

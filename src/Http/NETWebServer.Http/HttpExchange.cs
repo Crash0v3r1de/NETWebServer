@@ -45,6 +45,9 @@ public abstract class HttpExchange
     /// <summary>For example <c>HTTP/1.1</c>.</summary>
     public abstract ReadOnlySpan<byte> Protocol { get; }
 
+    /// <summary>The first line exactly as received, for requests whose line was refused. It may be cut off or empty.</summary>
+    public virtual ReadOnlySpan<byte> RawRequestLine => default;
+
     /// <summary>The path and query as sent, always starting with a slash.</summary>
     public abstract ReadOnlySpan<byte> PathAndQuery { get; }
 
@@ -147,10 +150,13 @@ public abstract class HttpExchange
     /// <summary>Whether the head was sent or queued. After that the status and headers cannot change.</summary>
     public bool HasStarted { get; protected set; }
 
-    /// <summary>Bytes sent to the client for this response, head included.</summary>
+    /// <summary>Whether the whole response was handed to the network. Known when the request is logged.</summary>
+    public bool IsComplete { get; protected set; }
+
+    /// <summary>Bytes sent to the client for this response, head included. Known when the request is logged.</summary>
     public long BytesSent { get; protected set; }
 
-    /// <summary>Body bytes sent.</summary>
+    /// <summary>Body bytes sent. Known when the request is logged.</summary>
     public long BodyBytesSent { get; protected set; }
 
     /// <summary>Headers added by handlers, each as <c>Name: value\r\n</c>.</summary>
@@ -239,6 +245,7 @@ public abstract class HttpExchange
         ConnectionRequests = 0;
         IsPipelined = false;
         HasStarted = false;
+        IsComplete = false;
         BytesSent = 0;
         BodyBytesSent = 0;
         ClearResponse();

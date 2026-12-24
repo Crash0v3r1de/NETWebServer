@@ -122,7 +122,8 @@ public sealed class LoggingTests : IDisposable
         channel.Write("b\n"u8);
         pump.Close(channel);
         Assert.Equal(1, channel.FailedWrites);
-        Assert.Equal(2, output.Bytes);
+        Assert.Equal(4, output.Bytes);
+        Assert.Equal(0, channel.Dropped);
         Assert.False(channel.Write("late\n"u8));
     }
 
@@ -132,7 +133,7 @@ public sealed class LoggingTests : IDisposable
         var budget = new MemoryBudget(1 << 20);
         using var pump = new LogPump(budget);
         LogChannel channel = pump.Open(new FailingOutput(), LogOverflow.Drop, stripes: 1);
-        Assert.Equal(0, budget.Used);
+        Assert.Equal(2 * LogChannel.ChunkBytes, budget.Used);
         channel.Write("x\n"u8);
         Assert.Equal(2 * LogChannel.ChunkBytes, budget.Used);
         pump.Close(channel);
@@ -158,6 +159,103 @@ public sealed class LoggingTests : IDisposable
         Assert.Equal("33333333", Read(path + ".1" + suffix, compress));
         Assert.Equal("22222222", Read(path + ".2" + suffix, compress));
         Assert.Equal(3, Directory.GetFiles(_directory).Length);
+    }
+
+    /// <summary>Clients must not be able to hide what they do by using up the server's memory.</summary>
+    [Fact]
+    public void Logs_everything_when_memory_is_used_up()
+    {
+        var budget = new MemoryBudget(1 << 20);
+        using var pump = new LogPump(budget);
+        var output = new FailingOutput();
+        LogChannel channel = pump.Open(output, LogOverflow.Wait, stripes: 8);
+        while (budget.TryCharge(MemoryUse.Buffers, 4096))
+        {
+        }
+
+        Assert.Throws<IOException>(() => pump.Open(new FailingOutput(), LogOverflow.Wait));
+        Parallel.For(0, 10_000, _ => Assert.True(channel.Write("entry\n"u8)));
+        pump.Close(channel);
+        Assert.Equal(60_000, output.Bytes);
+        Assert.Equal(0, channel.Dropped);
+    }
+
+    /// <summary>The disk fills up in the middle of entries again and again. None may be lost, torn or repeated.</summary>
+    [Fact]
+    public async Task A_full_disk_loses_and_tears_nothing()
+    {
+        var output = new FullDiskOutput();
+        using var pump = new LogPump();
+        LogChannel channel = pump.Open(output, LogOverflow.Wait, stripes: 4, immediate: true);
+        await Parallel.ForAsync(0, 20_000, (i, _) =>
+        {
+            Assert.True(channel.Write(Encoding.ASCII.GetBytes($"entry {i} end\n")));
+            return ValueTask.CompletedTask;
+        });
+        for (int i = 0; i < 20 && output.Failures < 3; i++)
+        {
+            await Task.Delay(500);
+            channel.Write("extra\n"u8);
+        }
+
+        output.Full = false;
+        pump.Close(channel);
+        string[] lines = Encoding.ASCII.GetString(output.Stored.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.InRange(output.Failures, 3, int.MaxValue);
+        Assert.Equal(0, channel.Dropped);
+        Assert.Equal(
+            Enumerable.Range(0, 20_000).Select(i => $"entry {i} end").Order(StringComparer.Ordinal),
+            lines.Where(l => l != "extra").Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_failed_rotation_does_not_stop_logging()
+    {
+        string path = PathOf("b.log");
+        Directory.CreateDirectory(path + ".1");
+        File.WriteAllText(Path.Combine(path + ".1", "x"), "in the way");
+        var problems = new List<Exception>();
+        using (var output = new FileLogOutput(path, new LogRotation(MaxBytes: 4, Daily: false, Keep: 3, Compress: false)) { Problem = problems.Add })
+        {
+            foreach (string part in (string[])["111\n", "222\n", "333\n"])
+            {
+                output.Write(Encoding.ASCII.GetBytes(part));
+            }
+        }
+
+        Assert.Single(problems);
+        string all = string.Concat(Directory.GetFiles(_directory, "b.log*").Order(StringComparer.Ordinal).Select(File.ReadAllText));
+        Assert.Equal("222\n333\n111\n", all);
+    }
+
+    [Fact]
+    public void Two_writers_and_an_emptied_file_tear_nothing()
+    {
+        string path = PathOf("two.log");
+        using var one = new FileLogOutput(path);
+        using var two = new FileLogOutput(path);
+        for (int i = 0; i < 100; i++)
+        {
+            one.Write("one one one\n"u8);
+            two.Write("two\n"u8);
+        }
+
+        Assert.Equal(Enumerable.Repeat("one one one\ntwo\n", 100), ReadOpen(path).Chunk(16).Select(c => new string(c)));
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            file.SetLength(0);
+        }
+
+        one.Write("after\n"u8);
+        Assert.Equal("after\n", ReadOpen(path));
+    }
+
+    [Fact]
+    public void Json_escape_shows_misleading_characters()
+    {
+        var writer = new ByteWriter(new byte[200]);
+        LogEscape.Json(ref writer, Encoding.UTF8.GetBytes("é\u009B\u2028\u202E\u2066ü"));
+        Assert.Equal("é\\u009B\\u2028\\u202E\\u2066ü", Encoding.UTF8.GetString(writer.Written));
     }
 
     [Fact]
@@ -214,6 +312,12 @@ public sealed class LoggingTests : IDisposable
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+    private static string ReadOpen(string path)
+    {
+        using var file = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return file.ReadToEnd();
+    }
+
     private static string Read(string path, bool compressed)
     {
         using Stream file = File.OpenRead(path);
@@ -233,6 +337,29 @@ public sealed class LoggingTests : IDisposable
         {
             Release.Wait();
             Bytes += bytes.Length;
+        }
+    }
+
+    /// <summary>Stores only a part of every other write and then fails, as a full disk does.</summary>
+    private sealed class FullDiskOutput : LogOutput
+    {
+        public readonly MemoryStream Stored = new();
+        public volatile bool Full = true;
+        public volatile int Failures;
+        private int _calls;
+
+        public override string Name => "full";
+
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            bool fail = Full && ++_calls % 2 == 1;
+            Written = fail ? bytes.Length / 3 : bytes.Length;
+            Stored.Write(bytes[..Written]);
+            if (fail)
+            {
+                Failures++;
+                throw new IOException("disk full");
+            }
         }
     }
 

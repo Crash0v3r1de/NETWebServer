@@ -19,7 +19,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     private readonly MemoryBudget _budget;
     private readonly LogPump _logs;
     private readonly ErrorLog _log;
-    private readonly Dictionary<string, LogChannel> _accessLogs = [];
+    private readonly Dictionary<string, LogChannel> _channels = new(LogFiles.Comparer);
     private readonly TimerWheel _timers;
     private readonly BufferPool _buffers;
     private readonly ServiceNotifier _service = new();
@@ -36,17 +36,22 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         _buffers = new BufferPool(_budget);
         _logs = new LogPump(_budget);
         LogChannel channel = _logs.Open(errorOutput, LogOverflow.Drop, immediate: true);
+        if (errorOutput is FileLogOutput)
+        {
+            _channels.Add(LogFiles.Identity(errorOutput.Name), channel);
+        }
+
         _log = new ErrorLog(channel, config.Main.ErrorLogLevel, fallback: Console.Error.Write);
         _logs.OnWriteFailed = (failed, e) =>
         {
             // The failing log cannot report its own failure.
             if (failed != channel)
             {
-                _log.Write(LogLevel.Error, LogEvent.LogWriteFailed, $"cannot write to \"{failed.Name}\"", e);
+                _log.Write(LogLevel.Error, LogEvent.LogWriteFailed, $"problem with \"{failed.Name}\"", e);
             }
-            else if (failed.FailedWrites == 1)
+            else
             {
-                Console.Error.WriteLine($"netwebserver: cannot write to \"{failed.Name}\": {e.Message}");
+                Console.Error.WriteLine($"netwebserver: problem with \"{failed.Name}\": {e.Message}");
             }
         };
         _timers = new TimerWheel(onError: e => _log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a timer failed", e));
@@ -190,11 +195,23 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
 
     private AccessLog OpenAccessLog(AccessLogSpec spec)
     {
-        if (!_accessLogs.TryGetValue(spec.Path, out LogChannel? channel))
+        // One channel for each real file, whatever names the configuration uses for it. Two writers
+        // would rotate the file under each other.
+        FileLogOutput output = OpenFile(spec.Path, _config);
+        string identity = LogFiles.Identity(spec.Path);
+        if (_channels.TryGetValue(identity, out LogChannel? channel))
+        {
+            output.Dispose();
+            if (channel.Overflow != spec.Overflow)
+            {
+                throw new IOException($"\"{spec.Path}\" is already in use as \"{channel.Name}\" with a different \"overflow\" setting");
+            }
+        }
+        else
         {
             int stripes = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
-            channel = _logs.Open(OpenFile(spec.Path, _config), spec.Overflow, stripes);
-            _accessLogs.Add(spec.Path, channel);
+            channel = _logs.Open(output, spec.Overflow, stripes);
+            _channels.Add(identity, channel);
         }
 
         return new AccessLog(spec.Format, channel);
@@ -213,10 +230,10 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     private void OnSecond()
     {
         _log.ReportSuppressed();
-        long drops = _accessLogs.Values.Sum(l => l.Dropped);
+        long drops = _channels.Values.Sum(l => l.Dropped);
         if (drops > _reportedDrops)
         {
-            _log.Write(LogLevel.Error, LogEvent.LogEntriesDropped, $"{drops - _reportedDrops} access log entries were dropped because the disk is too slow");
+            _log.Write(LogLevel.Error, LogEvent.LogEntriesDropped, $"{drops - _reportedDrops} log entries were dropped because the log buffers were full; the disk may be too slow or full");
             _reportedDrops = drops;
         }
 

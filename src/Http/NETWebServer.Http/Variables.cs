@@ -32,10 +32,10 @@ public static class Variables
         ["host"] = static (e, ref w) => Bytes(e.Host, ref w),
         ["request"] = static (e, ref w) =>
         {
-            // Empty when the request line could not be read.
             if (e.MethodName.IsEmpty)
             {
-                return false;
+                // Refused or unfinished. What was sent is evidence, so it is logged as it came.
+                return Bytes(e.RawRequestLine, ref w);
             }
 
             w.Append(e.MethodName);
@@ -70,6 +70,7 @@ public static class Variables
             w.AppendPadded(e.Status, 3);
             return true;
         },
+        ["request_completion"] = static (e, ref w) => Bytes(e.IsComplete ? "OK"u8 : default, ref w),
         ["body_bytes_sent"] = static (e, ref w) => Number(e.BodyBytesSent, ref w),
         ["bytes_sent"] = static (e, ref w) => Number(e.BytesSent, ref w),
         ["connection"] = static (e, ref w) => Number(e.ConnectionId, ref w),

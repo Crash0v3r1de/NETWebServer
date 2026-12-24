@@ -23,12 +23,23 @@ public sealed class ObjectPool<T>
 
     public T Rent()
     {
-        Stripe stripe = Current;
-        lock (stripe)
+        // Objects often return on another processor than they were rented on, so an empty stripe
+        // here does not mean that no object is free.
+        int start = Thread.GetCurrentProcessorId();
+        for (int i = 0; i < _stripes.Length; i++)
         {
-            if (stripe.TryPop(out T? item))
+            Stripe stripe = _stripes[(start + i) % _stripes.Length];
+            if (stripe.LooksEmpty)
             {
-                return item;
+                continue;
+            }
+
+            lock (stripe)
+            {
+                if (stripe.TryPop(out T? item))
+                {
+                    return item;
+                }
             }
         }
 
@@ -50,6 +61,8 @@ public sealed class ObjectPool<T>
     {
         private readonly T?[] _items = new T?[capacity];
         private int _count;
+
+        public bool LooksEmpty => Volatile.Read(ref _count) == 0;
 
         public void Push(T item)
         {

@@ -39,6 +39,22 @@ public sealed class ProgramTests : IDisposable
     }
 
     [Fact]
+    public void Refuses_one_log_file_with_two_overflow_settings()
+    {
+        Configure("""
+            http {
+                log_format a "$status";
+                access_log logs/a.log a overflow=wait;
+                access_log logs/../logs/a.log a overflow=drop;
+                server { listen 127.0.0.1:0; }
+            }
+            """);
+        (int code, _, string error) = ServerProgram.Run("-p", _prefix);
+        Assert.Equal(1, code);
+        Assert.Contains("already in use", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Reports_wrong_options_and_missing_files()
     {
         Assert.Equal(2, ServerProgram.Run("-x").ExitCode);

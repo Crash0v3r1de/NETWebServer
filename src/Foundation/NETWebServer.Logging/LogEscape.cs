@@ -91,13 +91,29 @@ public static class LogEscape
                     value = value[1..];
                     break;
                 default:
-                    OperationStatus status = System.Text.Rune.DecodeFromUtf8(value, out _, out int length);
-                    writer.Append(status == OperationStatus.Done ? value[..length] : "\uFFFD"u8);
+                    OperationStatus status = System.Text.Rune.DecodeFromUtf8(value, out System.Text.Rune rune, out int length);
+                    if (status == OperationStatus.Done && IsMisleading(rune.Value))
+                    {
+                        writer.Append("\\u"u8);
+                        writer.AppendFormatted(rune.Value, "X4");
+                    }
+                    else
+                    {
+                        writer.Append(status == OperationStatus.Done ? value[..length] : "\uFFFD"u8);
+                    }
+
                     value = value[Math.Max(length, 1)..];
                     break;
             }
         }
     }
+
+    /// <summary>
+    /// Terminal control characters, line breaks other than CR and LF, and characters that reverse the
+    /// reading direction. They can make an entry look different from what it says.
+    /// </summary>
+    private static bool IsMisleading(int rune) =>
+        rune is (>= 0x80 and <= 0x9F) or 0x061C or 0x200E or 0x200F or (>= 0x2028 and <= 0x202E) or (>= 0x2066 and <= 0x2069);
 
     private static void Hex(ref ByteWriter writer, scoped ReadOnlySpan<byte> prefix, byte value)
     {

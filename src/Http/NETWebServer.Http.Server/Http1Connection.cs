@@ -26,6 +26,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     private const long LingerMs = 5000;
 
+    /// <summary>Answered requests that may wait for the output buffer to be sent before they are logged.</summary>
+    private const int MaxUnlogged = 16;
+
     private const int Active = 0;
     private const int Idle = 1;
     private const int Closed = 2;
@@ -45,6 +48,15 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private BufferLease _output;
     private int _outputLength;
     private long _sendTimeoutMs;
+
+    // Everything the network accepted on this connection, for true byte counts in the log.
+    private long _sentTotal;
+    private bool _sendFailed;
+
+    // Answered requests that are not logged yet, oldest first. Their heads are still in the input buffer.
+    private Http1Exchange? _firstUnlogged;
+    private Http1Exchange? _lastUnlogged;
+    private int _unlogged;
 
     public Http1Connection(Http1Endpoint endpoint, Transport transport)
     {
@@ -91,7 +103,19 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             while (true)
             {
                 bool pipelined = _start < _end;
-                if (!pipelined)
+                if (pipelined)
+                {
+                    if (_unlogged >= MaxUnlogged)
+                    {
+                        if (!await FlushAsync().ConfigureAwait(false))
+                        {
+                            return;
+                        }
+
+                        LogAnswered();
+                    }
+                }
+                else
                 {
                     // Every request waits here for its flush and its first bytes. Both waits are part of
                     // this method, whose state exists once per connection. Calling FlushAsync and
@@ -101,12 +125,14 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                     {
                         IoResult flushed = await BeginFlush().ConfigureAwait(false);
                         TimerWheel.Cancel(_timer);
-                        if (!flushed.Ok || flushed.Bytes <= 0
+                        if (!CountSent(flushed)
                             || (flushed.Bytes < length && !await SendAsync(_output.Memory[flushed.Bytes..length]).ConfigureAwait(false)))
                         {
                             return;
                         }
                     }
+
+                    LogAnswered();
 
                     // Hold no memory while waiting for the next request.
                     ReturnBuffers();
@@ -135,7 +161,13 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 ParseStatus status = await ReadHeadAsync(exchange).ConfigureAwait(false);
                 if (status == ParseStatus.NeedMore)
                 {
-                    LogUnfinishedHead(exchange);
+                    if (exchange.Parser.Started && _timedOut)
+                    {
+                        // As in nginx: a client that connects and sends nothing is not worth a log entry.
+                        exchange.Status = 408;
+                        Answered(ref exchange);
+                    }
+
                     return;
                 }
 
@@ -143,10 +175,12 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                     ? await ServeAsync(exchange, requests).ConfigureAwait(false)
                     : await RejectAsync(exchange, exchange.Parser.Error).ConfigureAwait(false);
                 bool bodyDone = exchange.BodyDone && status == ParseStatus.Done;
-                ReturnExchange(ref exchange);
+                Answered(ref exchange);
                 if (!keep)
                 {
-                    if (await FlushAsync().ConfigureAwait(false) && !(bodyDone && _start == _end))
+                    bool flushed = await FlushAsync().ConfigureAwait(false);
+                    LogAnswered();
+                    if (flushed && !(bodyDone && _start == _end))
                     {
                         await LingerAsync().ConfigureAwait(false);
                     }
@@ -160,10 +194,16 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             // An error here must cost one connection, never the server.
             _endpoint.Log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a connection failed because of an error in the server", e);
             _transport.Abort();
+            if (exchange is not null)
+            {
+                exchange.Status = exchange.Status == 0 ? 500 : exchange.Status;
+                Answered(ref exchange);
+            }
         }
         finally
         {
             _endpoint.Timers.Remove(_timer);
+            LogAnswered();
             if (exchange is not null)
             {
                 ReturnExchange(ref exchange);
@@ -207,6 +247,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 {
                     return ParseStatus.NeedMore;
                 }
+
+                // Making room may overwrite the heads of the requests before this one.
+                LogAnswered();
             }
 
             if (!MakeRoom(exchange) || !await FillAsync().ConfigureAwait(false))
@@ -235,9 +278,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         // If this fails the response is cut short. Only closing the connection tells the client.
         bool sent = await _endpoint.Pipeline.RunAsync(exchange).ConfigureAwait(false)
             && await CompleteResponseAsync(exchange).ConfigureAwait(false);
+        exchange.Completed = sent;
         if (!sent)
         {
-            _endpoint.Pipeline.Log(exchange);
             _transport.Abort();
             return false;
         }
@@ -247,7 +290,6 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             exchange.KeepAlive = await DrainBodyAsync(exchange).ConfigureAwait(false);
         }
 
-        _endpoint.Pipeline.Log(exchange);
         return exchange.KeepAlive;
     }
 
@@ -262,20 +304,59 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         exchange.KeepAlive = false;
         exchange.Location = exchange.Server.Root;
+        exchange.MethodKnown();
         ErrorPages.Set(exchange, error.StatusCode());
-        await CompleteResponseAsync(exchange).ConfigureAwait(false);
-        _endpoint.Pipeline.Log(exchange);
+        exchange.Completed = await CompleteResponseAsync(exchange).ConfigureAwait(false);
         return false;
     }
 
-    private void LogUnfinishedHead(Http1Exchange exchange)
+    /// <summary>
+    /// Puts a finished request in line for the log. It is logged once its response has been handed
+    /// to the network, because only then is it known how much of it was accepted.
+    /// </summary>
+    private void Answered(ref Http1Exchange? exchange)
     {
-        // As in nginx: a client that connects and sends nothing is not worth a log entry.
-        if (exchange.Parser.Started && _timedOut)
+        if (_lastUnlogged is null)
         {
-            exchange.Status = 408;
-            _endpoint.Pipeline.Log(exchange);
+            _firstUnlogged = exchange;
         }
+        else
+        {
+            _lastUnlogged.NextAnswered = exchange;
+        }
+
+        _lastUnlogged = exchange;
+        _unlogged++;
+        exchange = null;
+    }
+
+    /// <summary>Logs the requests in line. Call it when the output buffer has been sent or has failed.</summary>
+    private void LogAnswered()
+    {
+        while (_firstUnlogged is { } exchange)
+        {
+            _firstUnlogged = exchange.NextAnswered;
+            exchange.NextAnswered = null;
+            exchange.Settle(_sentTotal, _sendFailed);
+            _endpoint.Pipeline.Log(exchange);
+            ReturnExchange(ref exchange!);
+        }
+
+        _lastUnlogged = null;
+        _unlogged = 0;
+    }
+
+    /// <summary>Adds up what the network accepted. Returns false if the connection is broken.</summary>
+    private bool CountSent(IoResult result)
+    {
+        if (!result.Ok || result.Bytes <= 0)
+        {
+            _sendFailed = true;
+            return false;
+        }
+
+        _sentTotal += result.Bytes;
+        return true;
     }
 
     private void ReturnExchange(ref Http1Exchange? exchange)
@@ -356,6 +437,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             ReadOnlyMemory<byte> available = _input.Memory.Slice(_start, Math.Min(_end - _start, buffer.Length));
             ChunkStatus status = exchange.Chunks.Read(available.Span, out int consumed, out Range data);
             _start += consumed;
+            exchange.BodyFraming += consumed - (status == ChunkStatus.Data ? data.End.Value - data.Start.Value : 0);
             switch (status)
             {
                 case ChunkStatus.Data:
@@ -504,12 +586,12 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 }
 
                 Queue("0\r\n\r\n"u8);
-                exchange.CountSent(0, 0, framing: 5);
+                exchange.CountQueued(0, 0, framing: 5);
                 return true;
             }
 
             // A short body must not look complete.
-            return !exchange.ResponseHasBody || exchange.ContentLength is null || exchange.BodyBytesSent == exchange.ContentLength;
+            return !exchange.ResponseHasBody || exchange.ContentLength is null || exchange.BodyBytesQueued == exchange.ContentLength;
         }
 
         ReadOnlyMemory<byte> body = exchange.Body;
@@ -524,7 +606,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             return true;
         }
 
-        exchange.CountSent(0, body.Length);
+        exchange.CountQueued(0, body.Length);
         return await SendOrQueueAsync(body).ConfigureAwait(false);
     }
 
@@ -546,7 +628,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         if (exchange.ResponseHasBody && !data.IsEmpty)
         {
-            if (exchange.ContentLength is { } declared && exchange.BodyBytesSent + data.Length > declared)
+            if (exchange.ContentLength is { } declared && exchange.BodyBytesQueued + data.Length > declared)
             {
                 throw new InvalidOperationException("The response body is longer than its declared length.");
             }
@@ -562,7 +644,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 framing = QueueChunkSize(data.Length) + 2;
             }
 
-            exchange.CountSent(0, data.Length, framing);
+            exchange.CountQueued(0, data.Length, framing);
             if (!await SendOrQueueAsync(data).ConfigureAwait(false))
             {
                 throw ClientGone();
@@ -635,6 +717,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     private void QueueHead(Http1Exchange exchange)
     {
+        exchange.ResponseStart = _sentTotal + _outputLength;
         var writer = new ByteWriter(_output.Span[_outputLength..]);
         Span<byte> line = stackalloc byte[StatusLine.MaxLength];
         writer.Append(line[..StatusLine.Write(line, exchange.Status)]);
@@ -684,7 +767,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         _outputLength += writer.Length;
         exchange.MarkStarted();
-        exchange.CountSent(writer.Length, 0);
+        exchange.CountQueued(writer.Length, 0);
     }
 
     // --- Output buffer ---
@@ -818,7 +901,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 TimerWheel.Cancel(_timer);
             }
 
-            if (!result.Ok || result.Bytes <= 0)
+            if (!CountSent(result))
             {
                 return false;
             }

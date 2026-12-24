@@ -8,4 +8,10 @@ Everything that differs between Windows and Linux: system limits, protocol suppo
 
 ## P/Invoke
 
-None yet. This is one of the two projects allowed to use P/Invoke and `unsafe`; each entry must be listed here with the reason for it. `AllowUnsafeBlocks` stays off until the first one is needed.
+This is one of the two projects allowed to use P/Invoke and `unsafe`. Each entry is listed here with the reason for it.
+
+| Function | System | Reason |
+|---|---|---|
+| `open` | Linux | .NET has no way to open a file with `O_APPEND`, which keeps log entries whole (`AppendFile`) |
+
+`AllowUnsafeBlocks` is on only for the code that `LibraryImport` generates. There is no hand-written unsafe code.

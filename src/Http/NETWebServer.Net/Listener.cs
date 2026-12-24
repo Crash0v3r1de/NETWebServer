@@ -16,6 +16,8 @@ public sealed class Listener : IDisposable
 {
     private const int SolSocket = 1;
     private const int SoReusePort = 15;
+    private const int IpProtoTcp = 6;
+    private const int TcpNotSentLowat = 25;
 
     private readonly ConnectionTable _connections;
     private readonly Func<Transport, Connection> _create;
@@ -117,6 +119,14 @@ public sealed class Listener : IDisposable
             if (reusePort)
             {
                 socket.SetRawSocketOption(SolSocket, SoReusePort, [1, 0, 0, 0]);
+            }
+
+            if (OperatingSystem.IsLinux())
+            {
+                // Accepted connections inherit this. Linux may otherwise queue megabytes for one client
+                // and report progress only after a third of that is gone, so a slow but steady reader
+                // would look stuck and reach send_timeout. It also saves kernel memory. 128 KB.
+                socket.SetRawSocketOption(IpProtoTcp, TcpNotSentLowat, [0, 0, 2, 0]);
             }
 
             socket.Bind(address);
