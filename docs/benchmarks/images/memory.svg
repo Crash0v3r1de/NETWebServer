@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" aria-label="Memory" font-family="system-ui,-apple-system,Segoe UI,Arial,sans-serif">
+<rect width="760" height="400" fill="#ffffff"/>
+<text x="24.0" y="32.0" font-size="17" fill="#191919" text-anchor="start" font-weight="600">Memory</text>
+<text x="24.0" y="52.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">Private memory. Less is better.</text>
+<rect x="24" y="68" width="11" height="11" rx="2" fill="#257de0"/>
+<text x="41.0" y="78.0" font-size="12.5" fill="#191919" text-anchor="start" font-weight="400">NETWebServer</text>
+<rect x="155.2" y="68" width="11" height="11" rx="2" fill="#f47230"/>
+<text x="172.2" y="78.0" font-size="12.5" fill="#191919" text-anchor="start" font-weight="400">Kestrel</text>
+<rect x="248.39999999999998" y="68" width="11" height="11" rx="2" fill="#00b894"/>
+<text x="265.4" y="78.0" font-size="12.5" fill="#191919" text-anchor="start" font-weight="400">Hybrid</text>
+<text x="200.0" y="104.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">Peak, in MB</text>
+<text x="190.0" y="149.0" font-size="12.5" fill="#191919" text-anchor="end" font-weight="400">Browser-like, full load</text>
+<path d="M200.0 118.0H347.7q4 0 4 4V130.0q0 4 -4 4H200.0Z" fill="#257de0"/>
+<text x="357.7" y="130.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">13.2</text>
+<path d="M200.0 136.0H594.8q4 0 4 4V148.0q0 4 -4 4H200.0Z" fill="#f47230"/>
+<text x="604.8" y="148.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">34.7</text>
+<path d="M200.0 154.0H358.5q4 0 4 4V166.0q0 4 -4 4H200.0Z" fill="#00b894"/>
+<text x="368.5" y="166.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">14.2</text>
+<text x="190.0" y="221.0" font-size="12.5" fill="#191919" text-anchor="end" font-weight="400">100 KB responses</text>
+<path d="M200.0 190.0H348.3q4 0 4 4V202.0q0 4 -4 4H200.0Z" fill="#257de0"/>
+<text x="358.3" y="202.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">13.3</text>
+<path d="M200.0 208.0H686.0q4 0 4 4V220.0q0 4 -4 4H200.0Z" fill="#f47230"/>
+<text x="696.0" y="220.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">42.7</text>
+<path d="M200.0 226.0H674.1q4 0 4 4V238.0q0 4 -4 4H200.0Z" fill="#00b894"/>
+<text x="684.1" y="238.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">41.6</text>
+<line x1="200.0" y1="112.0" x2="200.0" y2="250.0" stroke="#b5b5b5" stroke-width="1"/>
+<text x="200.0" y="284.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">For each idle connection, in KB</text>
+<text x="190.0" y="329.0" font-size="12.5" fill="#191919" text-anchor="end" font-weight="400">2,000 idle connections</text>
+<path d="M200.0 298.0H297.8q4 0 4 4V310.0q0 4 -4 4H200.0Z" fill="#257de0"/>
+<text x="307.8" y="310.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">1.8</text>
+<path d="M200.0 316.0H686.0q4 0 4 4V328.0q0 4 -4 4H200.0Z" fill="#f47230"/>
+<text x="696.0" y="328.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">8.4</text>
+<path d="M200.0 334.0H434.3q4 0 4 4V346.0q0 4 -4 4H200.0Z" fill="#00b894"/>
+<text x="444.3" y="346.5" font-size="12" fill="#191919" text-anchor="start" font-weight="400">4.1</text>
+<line x1="200.0" y1="292.0" x2="200.0" y2="358.0" stroke="#b5b5b5" stroke-width="1"/>
+</svg>

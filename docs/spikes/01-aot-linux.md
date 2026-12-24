@@ -36,7 +36,7 @@
 
 ## Consequences
 
-- Decision D3 (AOT release builds) holds on Linux, and the hardening planned in section 7.6 is possible.
+- Decision D3 (AOT release builds) holds on Linux, and the planned hardening is possible.
 - A JIT build cannot use the same unit file. If the M1 comparison ships a JIT build for testing, it needs its own unit.
 - Packages must depend on OpenSSL 3. Without it, TLS fails at run time, not at start, so startup should check it whenever TLS is configured.
 - The memory target of 40 MB idle leaves room, but the shared library pages count as resident.

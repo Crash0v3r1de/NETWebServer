@@ -92,7 +92,7 @@ Every figure in the results names the tool that produced it.
 
 ## Malformed requests
 
-`-Security` sends 41 requests to every subject and then checks that it still answers: 37 must be refused, 4 are unusual but valid. The list is in `SecurityCheck.cs`. A full run includes it. It is skipped where HTTP traffic is filtered, because the malformed requests would not arrive as sent.
+`-Security` sends 41 requests to every subject and then checks that it still answers, which makes 42 checks: 37 requests must be refused, 4 are unusual but valid. The list is in `SecurityCheck.cs`. A full run includes it. It is skipped where HTTP traffic is filtered, because the malformed requests would not arrive as sent.
 
 ## Notes
 
