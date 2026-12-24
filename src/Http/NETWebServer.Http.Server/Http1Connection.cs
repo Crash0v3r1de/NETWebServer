@@ -209,7 +209,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                 }
             }
 
-            if (!MakeRoom() || !await FillAsync().ConfigureAwait(false))
+            if (!MakeRoom(exchange) || !await FillAsync().ConfigureAwait(false))
             {
                 return ParseStatus.NeedMore;
             }
@@ -858,8 +858,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         return true;
     }
 
-    /// <summary>Makes sure there is space to receive more of a head.</summary>
-    private bool MakeRoom()
+    /// <summary>
+    /// Makes sure there is space to receive more of a head. It can move the head to another buffer,
+    /// so the exchange is told at once: the old buffer may soon hold another client's request.
+    /// </summary>
+    private bool MakeRoom(Http1Exchange exchange)
     {
         if (_end < _input.Length)
         {
@@ -886,6 +889,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         _start = 0;
         _end = length;
+        exchange.HeadMoved(_input.Memory[.._end]);
         return true;
     }
 
@@ -918,8 +922,10 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     private bool EndIdle()
     {
-        TimerWheel.Cancel(_timer);
-        return Interlocked.CompareExchange(ref _state, Active, Idle) == Idle;
+        // When the timeout has already fired, its handler may still be about to run. It must not
+        // find a request in progress, so the connection ends here.
+        bool inTime = TimerWheel.Cancel(_timer);
+        return Interlocked.CompareExchange(ref _state, Active, Idle) == Idle && inTime;
     }
 
     /// <summary>

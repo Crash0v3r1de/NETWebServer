@@ -247,15 +247,21 @@ public abstract class HttpExchange
         _requestId = UInt128.Zero;
         Server = null!;
         Location = null!;
+    }
+
+    /// <summary>Call this before the object is pooled, so that one unusual request does not leave it large.</summary>
+    protected void TrimBuffers()
+    {
         if (_headers.Length > 4096)
         {
-            // One unusual response should not make a pooled object large for ever.
             _headers = new byte[512];
+            _headerLength = 0;
         }
 
         if (_path.Length > 4096)
         {
             _path = [];
+            _pathLength = 0;
         }
     }
 

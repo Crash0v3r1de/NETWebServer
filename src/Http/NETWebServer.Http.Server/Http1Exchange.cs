@@ -97,6 +97,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         return _parser.Parse(received.Span, maxHeadBytes);
     }
 
+    /// <summary>The bytes received so far are now in another place.</summary>
+    public void HeadMoved(ReadOnlyMemory<byte> received) => _head = received;
+
     /// <summary>Called once the head is accepted.</summary>
     public void HeadDone()
     {
@@ -114,6 +117,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         _head = default;
         Location = null!;
         Server = null!;
+        TrimBuffers();
     }
 
     public override bool TryGetHeader(KnownHeader name, out ReadOnlySpan<byte> value)

@@ -56,20 +56,16 @@ internal sealed class ReturnHandler : IPhaseHandler
     {
         ArgumentNullException.ThrowIfNull(context);
         string text = context.Arg(context.ArgCount - 1);
-        if (context.ArgCount == 1 && IsUrl(text))
-        {
-            return new ReturnHandler(302, Encoding.UTF8.GetBytes(text), null);
-        }
-
-        int status = (int)context.Number(0, 200, 599);
-        if (context.ArgCount == 1)
+        bool onlyUrl = context.ArgCount == 1 && IsUrl(text);
+        int status = onlyUrl ? 302 : (int)context.Number(0, 200, 599);
+        if (context.ArgCount == 1 && !onlyUrl)
         {
             return new ReturnHandler(status, null, null);
         }
 
         if (text.Contains('$', StringComparison.Ordinal))
         {
-            context.Error(1, "variables in \"return\" are not supported yet");
+            context.Error(context.ArgCount - 1, "variables in \"return\" are not supported yet");
             return null;
         }
 
@@ -81,7 +77,7 @@ internal sealed class ReturnHandler : IPhaseHandler
 
         if (!Protocols.Http1.HttpSyntax.IsFieldValue(bytes))
         {
-            context.Error(1, "the redirect address contains characters that are not allowed");
+            context.Error(context.ArgCount - 1, "the redirect address contains characters that are not allowed");
             return null;
         }
 

@@ -193,6 +193,8 @@ public sealed class HttpConfigTests : IDisposable
     [InlineData("location ~ /a { }", "not supported yet")]
     [InlineData("return 200 \"$host\";", "not supported yet")]
     [InlineData("return 302 \"http://a\\r\\nX: y\";", "not allowed")]
+    [InlineData("return http://$host/;", "not supported yet")]
+    [InlineData("return \"http://a\\r\\nX: y\";", "not allowed")]
     [InlineData("return 99;", "between 200 and 599")]
     [InlineData("large_client_header_buffers 8 8k;", "limited to 32k")]
     [InlineData("access_log a.log missing;", "unknown log format")]

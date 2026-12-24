@@ -312,6 +312,49 @@ public class ConnectionTests
         await TestServer.Eventually(() => server.Connections.Count == 0, "connections are left");
     }
 
+    /// <summary>
+    /// A head that fills its buffer moves to a larger one. If the client then stops, its log entry
+    /// must not be read from the old buffer, which may hold another client's request by then.
+    /// </summary>
+    [Fact]
+    public async Task An_unfinished_head_never_logs_another_request()
+    {
+        await LocalTraffic.RequireUnalteredAsync();
+        await using var server = new TestServer(httpSettings: "client_header_timeout 500ms; keepalive_requests 1000000;");
+        var clients = new List<Client>();
+        for (int i = 0; i < 40; i++)
+        {
+            Client client = await server.ConnectAsync();
+            clients.Add(client);
+            string head = "GET /" + new string('p', 3900) + " HTTP/1.1\r\nX: ";
+            await client.SendAsync(head + new string('x', 4096 - head.Length));
+        }
+
+        await Parallel.ForAsync(0, 8, async (_, _) =>
+        {
+            using Client victim = await server.ConnectAsync();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 1200)
+            {
+                await victim.SendAsync("GET /hello HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer TOPSECRET\r\n\r\n");
+                await victim.ReadUntilAsync("Hello, World!");
+            }
+        });
+        await TestServer.Eventually(() => Regex.Count(server.AccessLog, @"\|408\|0\|") == 40, "the timeouts were not logged");
+        Assert.DoesNotContain("TOPSECRET", server.AccessLog, StringComparison.Ordinal);
+        Assert.Equal(40, Regex.Count(server.AccessLog, @"GET /p{3900} HTTP/1\.1\|408\|"));
+        clients.ForEach(c => c.Dispose());
+    }
+
+    [Fact]
+    public async Task Long_values_do_not_push_out_the_rest_of_a_log_entry()
+    {
+        await using var server = new TestServer();
+        await server.ExchangeAsync("GET /" + new string('"', 20_000) + " HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n");
+        await TestServer.Eventually(() => server.AccessLog.Contains("\\x22...|404|", StringComparison.Ordinal), server.AccessLog);
+        Assert.InRange(server.AccessLog.Length, 1000, 5000);
+    }
+
     [Fact]
     public async Task Log_entries_cannot_be_forged()
     {

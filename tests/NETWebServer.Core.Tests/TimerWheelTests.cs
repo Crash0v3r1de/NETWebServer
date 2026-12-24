@@ -83,6 +83,33 @@ public sealed class TimerWheelTests : IDisposable
     }
 
     [Fact]
+    public void A_node_moved_while_other_handlers_run_does_not_fire()
+    {
+        var target = new Target();
+        var node = new TimerNode(target);
+        var other = new Target();
+        var otherNode = new TimerNode(other);
+        other.Action = () => _wheel.ScheduleAt(node, _now + 3_600_000);
+        target.Action = () => _wheel.ScheduleAt(otherNode, _now + 3_600_000);
+        _wheel.ScheduleAt(node, _now + 10);
+        _wheel.ScheduleAt(otherNode, _now + 10);
+        _wheel.Advance(_now + 50);
+        Assert.Equal(1, target.Fired + other.Fired);
+    }
+
+    [Fact]
+    public void Cancel_tells_whether_the_timeout_was_prevented()
+    {
+        var node = new TimerNode(new Target());
+        Assert.False(TimerWheel.Cancel(node));
+        _wheel.ScheduleAt(node, _now + 10);
+        Assert.True(TimerWheel.Cancel(node));
+        _wheel.ScheduleAt(node, _now + 10);
+        _wheel.Advance(_now + 50);
+        Assert.False(TimerWheel.Cancel(node));
+    }
+
+    [Fact]
     public void One_failing_handler_does_not_stop_the_others()
     {
         var errors = new List<Exception>();
@@ -129,10 +156,12 @@ public sealed class TimerWheelTests : IDisposable
         public int Fired;
         public int Expected;
         public bool Throw;
+        public Action? Action;
 
         public void OnTimeout()
         {
             Interlocked.Increment(ref Fired);
+            Action?.Invoke();
             if (Throw)
             {
                 throw new InvalidOperationException("test");

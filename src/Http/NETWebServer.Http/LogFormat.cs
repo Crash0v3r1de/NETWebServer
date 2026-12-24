@@ -21,15 +21,24 @@ public sealed class LogFormat
         "$remote_addr - $remote_user [$time_local] \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"";
 
     // Passwords and session tokens do not belong in log files.
-    private static readonly HashSet<string> Secret = ["http_authorization", "http_proxy_authorization", "http_cookie"];
+    private static readonly HashSet<string> Secret = 
+        new(["http_authorization", "http_proxy_authorization", "http_cookie"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The most a value may use after escaping. Without a limit, one long header would push the
+    /// rest of the entry out and let a client multiply the size of the log.
+    /// </summary>
+    public const int MaxValueBytes = 4096;
 
     private readonly Part[] _parts;
+    private readonly int _maxValueBytes;
     private readonly LogEscaping _escaping;
 
     private LogFormat(Part[] parts, LogEscaping escaping)
     {
         _parts = parts;
         _escaping = escaping;
+        _maxValueBytes = MaxValue(parts);
     }
 
     /// <summary>Returns null and an error message if the text names an unknown variable.</summary>
@@ -76,7 +85,20 @@ public sealed class LogFormat
             position = end + (braces ? 1 : 0);
         }
 
+        if (MaxValue(parts) < 64)
+        {
+            error = "the log format is too long";
+            return null;
+        }
+
         return new LogFormat([.. parts], escaping);
+    }
+
+    /// <summary>Shares the entry between the values, so that every field always fits.</summary>
+    private static int MaxValue(IReadOnlyCollection<Part> parts)
+    {
+        int free = LogChannel.MaxEntryBytes - 1 - parts.Sum(p => p.Text?.Length ?? 0);
+        return Math.Min(MaxValueBytes, free / Math.Max(parts.Count(p => p.Getter is not null), 1));
     }
 
     /// <summary>Formats one entry, without its line break.</summary>
@@ -97,7 +119,7 @@ public sealed class LogFormat
             bool found = part.Getter(exchange, ref value);
             if (_escaping == LogEscaping.Json)
             {
-                LogEscape.Json(ref writer, value.Written);
+                LogEscape.Json(ref writer, value.Written, _maxValueBytes);
             }
             else if (!found || value.Length == 0)
             {
@@ -105,7 +127,7 @@ public sealed class LogFormat
             }
             else
             {
-                LogEscape.Text(ref writer, value.Written);
+                LogEscape.Text(ref writer, value.Written, _maxValueBytes);
             }
         }
     }

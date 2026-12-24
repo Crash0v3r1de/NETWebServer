@@ -4,13 +4,14 @@ using NETWebServer.Protocols.Http1;
 namespace NETWebServer.Http;
 
 /// <summary>Takes a request through the phases and always leaves a response, or an aborted connection.</summary>
-public sealed class RequestPipeline(ErrorLog log)
+/// <remarks>Only the engine comparison in <c>bench/</c> replaces <see cref="RunAsync"/>, to measure the engine alone.</remarks>
+public class RequestPipeline(ErrorLog log)
 {
     /// <summary>
     /// Handles a request whose server is already chosen. Returns false if the connection must be
     /// aborted, because the response had started and cannot be completed.
     /// </summary>
-    public ValueTask<bool> RunAsync(HttpExchange exchange)
+    public virtual ValueTask<bool> RunAsync(HttpExchange exchange)
     {
         ArgumentNullException.ThrowIfNull(exchange);
         exchange.Location = exchange.Server.Root;

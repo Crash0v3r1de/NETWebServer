@@ -9,37 +9,62 @@ public static class LogEscape
     private static readonly SearchValues<byte> Unsafe = SearchValues.Create(
         [.. Enumerable.Range(0, 32).Select(b => (byte)b), (byte)'"', (byte)'\\', .. Enumerable.Range(127, 129).Select(b => (byte)b)]);
 
+    private const int LongestEscape = 6;
+
+    /// <summary>Ends a value that was longer than its limit.</summary>
+    private static ReadOnlySpan<byte> Cut => "..."u8;
+
     /// <summary>nginx's default escaping: control, quote, backslash and non-ASCII bytes become <c>\xHH</c>.</summary>
-    public static void Text(ref ByteWriter writer, scoped ReadOnlySpan<byte> value)
+    public static void Text(ref ByteWriter writer, scoped ReadOnlySpan<byte> value, int maxBytes = int.MaxValue)
     {
+        long end = Math.Max(writer.Length + (long)maxBytes - Cut.Length, writer.Length);
         while (true)
         {
             int next = value.IndexOfAny(Unsafe);
-            if (next < 0)
+            ReadOnlySpan<byte> safe = next < 0 ? value : value[..next];
+            long free = end - writer.Length;
+            if (safe.Length > free || (next >= 0 && free - safe.Length < LongestEscape))
             {
-                writer.Append(value);
+                // Between two characters, so the entry stays valid.
+                writer.Append(safe[..(int)Math.Min(safe.Length, free)]);
+                writer.Append(Cut);
                 return;
             }
 
-            writer.Append(value[..next]);
+            writer.Append(safe);
+            if (next < 0)
+            {
+                return;
+            }
+
             Hex(ref writer, "\\x"u8, value[next]);
             value = value[(next + 1)..];
         }
     }
 
     /// <summary>The inside of a JSON string. Invalid UTF-8 becomes U+FFFD, so the output is always valid.</summary>
-    public static void Json(ref ByteWriter writer, scoped ReadOnlySpan<byte> value)
+    public static void Json(ref ByteWriter writer, scoped ReadOnlySpan<byte> value, int maxBytes = int.MaxValue)
     {
+        long end = Math.Max(writer.Length + (long)maxBytes - Cut.Length, writer.Length);
         while (true)
         {
             int next = value.IndexOfAny(Unsafe);
-            if (next < 0)
+            ReadOnlySpan<byte> safe = next < 0 ? value : value[..next];
+            long free = end - writer.Length;
+            if (safe.Length > free || (next >= 0 && free - safe.Length < LongestEscape))
             {
-                writer.Append(value);
+                // Between two characters, so the entry stays valid.
+                writer.Append(safe[..(int)Math.Min(safe.Length, free)]);
+                writer.Append(Cut);
                 return;
             }
 
-            writer.Append(value[..next]);
+            writer.Append(safe);
+            if (next < 0)
+            {
+                return;
+            }
+
             value = value[next..];
             byte b = value[0];
             switch (b)

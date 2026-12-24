@@ -57,11 +57,14 @@ public sealed class TimerWheel : IDisposable
     /// <summary>Sets when the node times out, replacing any earlier deadline.</summary>
     public void Schedule(TimerNode node, long timeoutMs) => ScheduleAt(node, Environment.TickCount64 + timeoutMs);
 
-    /// <summary>Stops the node from timing out. It can be scheduled again.</summary>
-    public static void Cancel(TimerNode node)
+    /// <summary>
+    /// Stops the node from timing out. It can be scheduled again. Returns false if it was not
+    /// scheduled, or if the timeout has already begun and its handler has run or is about to.
+    /// </summary>
+    public static bool Cancel(TimerNode node)
     {
         ArgumentNullException.ThrowIfNull(node);
-        Volatile.Write(ref node.Deadline, TimerNode.NotScheduled);
+        return Interlocked.Exchange(ref node.Deadline, TimerNode.NotScheduled) != TimerNode.NotScheduled;
     }
 
     /// <summary>Cancels the node and drops the wheel's reference to it. Call it when the owner closes.</summary>
@@ -132,7 +135,7 @@ public sealed class TimerWheel : IDisposable
     internal void Advance(long nowMs)
     {
         long target = nowMs / _tickMs;
-        var expired = new List<TimerNode>();
+        var expired = new List<(TimerNode Node, long Deadline)>();
         foreach (Shard shard in _shards)
         {
             lock (shard)
@@ -154,8 +157,7 @@ public sealed class TimerWheel : IDisposable
                         }
                         else if (deadline <= nowMs)
                         {
-                            Volatile.Write(ref node.Deadline, TimerNode.NotScheduled);
-                            expired.Add(node);
+                            expired.Add((node, deadline));
                         }
                         else
                         {
@@ -168,9 +170,13 @@ public sealed class TimerWheel : IDisposable
             }
         }
 
-        foreach (TimerNode node in expired)
+        foreach ((TimerNode node, long deadline) in expired)
         {
-            Guard(node.Handler.OnTimeout);
+            // Handlers take time, so the node may have been cancelled or moved since it was collected.
+            if (Interlocked.CompareExchange(ref node.Deadline, TimerNode.NotScheduled, deadline) == deadline)
+            {
+                Guard(node.Handler.OnTimeout);
+            }
         }
     }
 

@@ -79,7 +79,8 @@ public sealed class Listener : IDisposable
         {
             for (int i = 0; i < loopsPerSocket; i++)
             {
-                _loops.Add(AcceptLoopAsync(socket));
+                // On the pool: while clients keep arriving, the loop does not return to its caller.
+                _loops.Add(Task.Run(() => AcceptLoopAsync(socket)));
             }
         }
     }

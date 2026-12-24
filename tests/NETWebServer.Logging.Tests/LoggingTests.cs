@@ -38,7 +38,9 @@ public sealed class LoggingTests : IDisposable
             random.NextBytes(input);
             var writer = new ByteWriter(new byte[1024]);
             writer.Append((byte)'"');
-            LogEscape.Json(ref writer, input);
+            int limit = random.Next(10, 300);
+            LogEscape.Json(ref writer, input, limit);
+            Assert.InRange(writer.Length, 1, limit + 1);
             writer.Append((byte)'"');
             using JsonDocument parsed = JsonDocument.Parse(writer.Written.ToArray());
             Assert.Equal(JsonValueKind.String, parsed.RootElement.ValueKind);
