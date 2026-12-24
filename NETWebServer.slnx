@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/Foundation/">
+    <Project Path="src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <Project Path="src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <Project Path="src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <Project Path="src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+  </Folder>
+  <Folder Name="/src/Hosts/">
+    <Project Path="src/Hosts/NETWebServer.Server/NETWebServer.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NETWebServer.Architecture.Tests/NETWebServer.Architecture.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Configuration.Tests/NETWebServer.Configuration.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Core.Tests/NETWebServer.Core.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Logging.Tests/NETWebServer.Logging.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Server.Tests/NETWebServer.Server.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the real program as a separate process, so nothing in it is referenced as code -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Hosts/NETWebServer.Server/NETWebServer.Server.csproj" ReferenceOutputAssembly="false" OutputItemType="ServerProgram" />
+  </ItemGroup>
+  <Target Name="WriteServerPath" AfterTargets="ResolveProjectReferences" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>ServerProgram</_Parameter1>
+        <_Parameter2>@(ServerProgram)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,0 +1,88 @@
+using System.Diagnostics;
+
+namespace NETWebServer.Server.Tests;
+
+public sealed class ProgramTests : IDisposable
+{
+    private readonly string _prefix = Directory.CreateTempSubdirectory("nws-server-").FullName;
+
+    public void Dispose() => Directory.Delete(_prefix, true);
+
+    private void Configure(string text)
+    {
+        Directory.CreateDirectory(Path.Combine(_prefix, "conf"));
+        File.WriteAllText(Path.Combine(_prefix, "conf", "netwebserver.conf"), text);
+    }
+
+    [Fact]
+    public void Tests_and_prints_a_configuration()
+    {
+        Configure("events { worker_connections 100; }\n");
+        Assert.Equal(0, ServerProgram.Run("-p", _prefix, "-t").ExitCode);
+        (int code, string output, string error) = ServerProgram.Run("-p", _prefix, "-T");
+        Assert.Equal(0, code);
+        Assert.Contains("worker_connections 100;", output, StringComparison.Ordinal);
+        Assert.Contains("test is successful", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Refuses_a_bad_configuration_with_its_position()
+    {
+        Configure("pid x.pid;\nworker_conections 5;\n");
+        (int code, _, string error) = ServerProgram.Run("-p", _prefix, "-t");
+        Assert.Equal(1, code);
+        Assert.Contains("unknown or unsupported directive \"worker_conections\"", error, StringComparison.Ordinal);
+        Assert.Contains("netwebserver.conf:2:1", error, StringComparison.Ordinal);
+        Assert.Equal(1, ServerProgram.Run("-p", _prefix).ExitCode);
+    }
+
+    [Fact]
+    public void Reports_wrong_options_and_missing_files()
+    {
+        Assert.Equal(2, ServerProgram.Run("-x").ExitCode);
+        Assert.Equal(2, ServerProgram.Run("-c").ExitCode);
+        Assert.Equal(1, ServerProgram.Run("-p", _prefix, "-t").ExitCode);
+        Assert.StartsWith("NETWebServer ", ServerProgram.Run("-v").Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Starts_logs_and_stops_cleanly()
+    {
+        Configure("error_log logs/error.log notice;\npid run/server.pid;\n");
+        string log = Path.Combine(_prefix, "logs", "error.log");
+        string pid = Path.Combine(_prefix, "run", "server.pid");
+        using Process process = ServerProgram.Start("-p", _prefix);
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            while (!(File.Exists(log) && ReadShared(log).Contains("E1001 started", StringComparison.Ordinal)))
+            {
+                Assert.False(process.HasExited, "the program stopped too early");
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(20), "the program did not start");
+                await Task.Delay(50);
+            }
+
+            Assert.True(File.Exists(pid));
+            ServerProgram.RequestStop(process);
+            Assert.True(process.WaitForExit(10_000), "the program did not stop");
+            Assert.Equal(0, process.ExitCode);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+            }
+        }
+
+        Assert.False(File.Exists(pid));
+        Assert.Contains("E1003 stopped", ReadShared(log), StringComparison.Ordinal);
+    }
+
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+}

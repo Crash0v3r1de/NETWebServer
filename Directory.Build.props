@@ -1,0 +1,49 @@
+<Project>
+  <PropertyGroup>
+    <NwsRoot>$(MSBuildThisFileDirectory)</NwsRoot>
+    <!-- src, tests or bench: decides which dependency rules apply -->
+    <NwsArea Condition="$(MSBuildProjectDirectory.StartsWith('$(NwsRoot)src'))">src</NwsArea>
+    <NwsArea Condition="'$(NwsArea)' == '' and $(MSBuildProjectDirectory.StartsWith('$(NwsRoot)tests'))">tests</NwsArea>
+    <NwsArea Condition="'$(NwsArea)' == '' and $(MSBuildProjectDirectory.StartsWith('$(NwsRoot)bench'))">bench</NwsArea>
+
+    <!-- Windows and Linux build from the same folder, so their outputs must not mix -->
+    <NwsOs>windows</NwsOs>
+    <NwsOs Condition="!$([MSBuild]::IsOSPlatform('Windows'))">linux</NwsOs>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(NwsRoot)artifacts/$(NwsOs)</ArtifactsPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>0.1.0</Version>
+    <Product>NETWebServer</Product>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <!--
+      Reading git from MSBuild would put the private repository's address in the binaries, and older
+      SDKs cannot read this SHA-256 repository. The publish scripts pass the commit instead.
+    -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+    <RestorePackagesWithLockFile Condition="'$(NwsArea)' != 'src'">true</RestorePackagesWithLockFile>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(NwsArea)' == 'src'">
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

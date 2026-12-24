@@ -1,0 +1,83 @@
+using System.Buffers;
+using NETWebServer.Core;
+
+namespace NETWebServer.Logging;
+
+/// <summary>Escapes untrusted text, so that no client can forge or break a log entry.</summary>
+public static class LogEscape
+{
+    private static readonly SearchValues<byte> Unsafe = SearchValues.Create(
+        [.. Enumerable.Range(0, 32).Select(b => (byte)b), (byte)'"', (byte)'\\', .. Enumerable.Range(127, 129).Select(b => (byte)b)]);
+
+    /// <summary>nginx's default escaping: control, quote, backslash and non-ASCII bytes become <c>\xHH</c>.</summary>
+    public static void Text(ref ByteWriter writer, scoped ReadOnlySpan<byte> value)
+    {
+        while (true)
+        {
+            int next = value.IndexOfAny(Unsafe);
+            if (next < 0)
+            {
+                writer.Append(value);
+                return;
+            }
+
+            writer.Append(value[..next]);
+            Hex(ref writer, "\\x"u8, value[next]);
+            value = value[(next + 1)..];
+        }
+    }
+
+    /// <summary>The inside of a JSON string. Invalid UTF-8 becomes U+FFFD, so the output is always valid.</summary>
+    public static void Json(ref ByteWriter writer, scoped ReadOnlySpan<byte> value)
+    {
+        while (true)
+        {
+            int next = value.IndexOfAny(Unsafe);
+            if (next < 0)
+            {
+                writer.Append(value);
+                return;
+            }
+
+            writer.Append(value[..next]);
+            value = value[next..];
+            byte b = value[0];
+            switch (b)
+            {
+                case (byte)'"' or (byte)'\\':
+                    writer.Append((byte)'\\');
+                    writer.Append(b);
+                    value = value[1..];
+                    break;
+                case (byte)'\n':
+                    writer.Append("\\n"u8);
+                    value = value[1..];
+                    break;
+                case (byte)'\r':
+                    writer.Append("\\r"u8);
+                    value = value[1..];
+                    break;
+                case (byte)'\t':
+                    writer.Append("\\t"u8);
+                    value = value[1..];
+                    break;
+                case < 32 or 127:
+                    Hex(ref writer, "\\u00"u8, b);
+                    value = value[1..];
+                    break;
+                default:
+                    OperationStatus status = System.Text.Rune.DecodeFromUtf8(value, out _, out int length);
+                    writer.Append(status == OperationStatus.Done ? value[..length] : "\uFFFD"u8);
+                    value = value[Math.Max(length, 1)..];
+                    break;
+            }
+        }
+    }
+
+    private static void Hex(ref ByteWriter writer, scoped ReadOnlySpan<byte> prefix, byte value)
+    {
+        writer.Append(prefix);
+        writer.Append("0123456789ABCDEF"u8[value >> 4]);
+        writer.Append("0123456789ABCDEF"u8[value & 15]);
+    }
+}

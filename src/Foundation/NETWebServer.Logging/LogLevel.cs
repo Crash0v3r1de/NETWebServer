@@ -1,0 +1,63 @@
+namespace NETWebServer.Logging;
+
+/// <summary>nginx's log levels. A lower number is more serious.</summary>
+public enum LogLevel
+{
+    Emergency = 1,
+    Alert,
+    Critical,
+    Error,
+    Warning,
+    Notice,
+    Info,
+    Debug,
+}
+
+public static class LogLevels
+{
+    private static readonly string[] Names = ["", "emerg", "alert", "crit", "error", "warn", "notice", "info", "debug"];
+
+    public static string NameOf(LogLevel level) => Names[(int)level];
+
+    public static bool TryParse(string name, out LogLevel level)
+    {
+        int index = Array.IndexOf(Names, name);
+        level = (LogLevel)index;
+        return index > 0;
+    }
+}
+
+/// <summary>Stable numbers for events, so that they can be searched for and alerted on.</summary>
+public enum LogEvent
+{
+    None = 0,
+
+    // 1000: process
+    Starting = 1000,
+    Started = 1001,
+    Stopping = 1002,
+    Stopped = 1003,
+    ConfigurationInvalid = 1010,
+    ConfigurationWarning = 1011,
+    PlatformLimit = 1020,
+    UnhandledError = 1099,
+
+    // 1100: logging
+    LogEntriesDropped = 1100,
+    LogWriteFailed = 1101,
+    MessagesSuppressed = 1102,
+    LogsReopened = 1103,
+
+    // 2000: connections
+    Listening = 2000,
+    ListenFailed = 2001,
+    AcceptFailed = 2002,
+    ConnectionRefusedLimit = 2010,
+    ConnectionRefusedMemory = 2011,
+    ConnectionError = 2020,
+    ConnectionTimeout = 2021,
+
+    // 3000: requests
+    RequestRejected = 3000,
+    RequestFailed = 3001,
+}

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.Logging.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../NETWebServer.Platform/NETWebServer.Platform.csproj" />
+  </ItemGroup>
+</Project>

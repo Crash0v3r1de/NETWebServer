@@ -1,0 +1,254 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using NETWebServer.Core;
+
+namespace NETWebServer.Logging.Tests;
+
+public sealed class LoggingTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("nws-log-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, true);
+
+    private string PathOf(string name) => Path.Combine(_directory, name);
+
+    private static string Text(ReadOnlySpan<byte> input)
+    {
+        var writer = new ByteWriter(new byte[4096]);
+        LogEscape.Text(ref writer, input);
+        return Encoding.UTF8.GetString(writer.Written);
+    }
+
+    [Fact]
+    public void Text_escape_leaves_no_way_to_forge_a_line()
+    {
+        Assert.Equal("a\\x0A\\x22b\\x5C\\xC3\\xA9\\x7F", Text("a\n\"b\\\u00e9\x7f"u8));
+        byte[] all = [.. Enumerable.Range(0, 256).Select(i => (byte)i)];
+        Assert.All(Text(all), c => Assert.InRange(c, ' ', '~'));
+    }
+
+    [Fact]
+    public void Json_escape_is_always_valid_json()
+    {
+        var random = new Random(3);
+        byte[] input = new byte[40];
+        for (int i = 0; i < 20_000; i++)
+        {
+            random.NextBytes(input);
+            var writer = new ByteWriter(new byte[1024]);
+            writer.Append((byte)'"');
+            LogEscape.Json(ref writer, input);
+            writer.Append((byte)'"');
+            using JsonDocument parsed = JsonDocument.Parse(writer.Written.ToArray());
+            Assert.Equal(JsonValueKind.String, parsed.RootElement.ValueKind);
+        }
+
+        var known = new ByteWriter(new byte[64]);
+        LogEscape.Json(ref known, "é\n\xff"u8);
+        Assert.Equal("é\\nÿ", Encoding.UTF8.GetString(known.Written));
+    }
+
+    [Fact]
+    public async Task Every_entry_is_written_once_and_whole()
+    {
+        string path = PathOf("a.log");
+        using (var pump = new LogPump())
+        {
+            LogChannel channel = pump.Open(new FileLogOutput(path), LogOverflow.Wait, stripes: 4);
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(t => Task.Run(() =>
+            {
+                for (int i = 0; i < 20_000; i++)
+                {
+                    Assert.True(channel.Write(Encoding.ASCII.GetBytes($"{t}:{i}\n")));
+                }
+            })));
+        }
+
+        string[] lines = File.ReadAllLines(path);
+        Assert.Equal(160_000, lines.Length);
+        Assert.Equal(160_000, lines.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task A_stuck_disk_drops_and_counts_but_never_blocks()
+    {
+        var output = new StuckOutput();
+        using var pump = new LogPump();
+        LogChannel channel = pump.Open(output, LogOverflow.Drop);
+        byte[] entry = new byte[1000];
+        Task<int> writer = Task.Run(() => Enumerable.Range(0, 1000).Count(_ => channel.Write(entry)));
+        int accepted = await writer.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.InRange(accepted, 100, 200);
+        Assert.Equal(1000 - accepted, channel.Dropped);
+        output.Release.Set();
+    }
+
+    [Fact]
+    public async Task Waiting_logs_block_until_there_is_room()
+    {
+        var output = new StuckOutput();
+        using var pump = new LogPump();
+        LogChannel channel = pump.Open(output, LogOverflow.Wait);
+        byte[] entry = new byte[1000];
+        Task writer = Task.Run(() =>
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                Assert.True(channel.Write(entry));
+            }
+        });
+        await Task.Delay(300);
+        Assert.False(writer.IsCompleted);
+        output.Release.Set();
+        await writer.WaitAsync(TimeSpan.FromSeconds(10));
+        pump.Close(channel);
+        Assert.Equal(1_000_000, output.Bytes);
+        Assert.Equal(0, channel.Dropped);
+    }
+
+    [Fact]
+    public void A_failing_output_is_reported_and_recovers()
+    {
+        var output = new FailingOutput { Fail = true };
+        using var failed = new CountdownEvent(1);
+        using var pump = new LogPump { OnWriteFailed = (_, _) => failed.Signal() };
+        LogChannel channel = pump.Open(output, LogOverflow.Drop, immediate: true);
+        channel.Write("a\n"u8);
+        Assert.True(failed.Wait(5000));
+        output.Fail = false;
+        channel.Write("b\n"u8);
+        pump.Close(channel);
+        Assert.Equal(1, channel.FailedWrites);
+        Assert.Equal(2, output.Bytes);
+        Assert.False(channel.Write("late\n"u8));
+    }
+
+    [Fact]
+    public void Buffers_are_charged_and_released()
+    {
+        var budget = new MemoryBudget(1 << 20);
+        using var pump = new LogPump(budget);
+        LogChannel channel = pump.Open(new FailingOutput(), LogOverflow.Drop, stripes: 1);
+        Assert.Equal(0, budget.Used);
+        channel.Write("x\n"u8);
+        Assert.Equal(2 * LogChannel.ChunkBytes, budget.Used);
+        pump.Close(channel);
+        Assert.Equal(0, budget.Used);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Rotates_by_size_and_keeps_the_newest(bool compress)
+    {
+        string path = PathOf("r.log");
+        using (var output = new FileLogOutput(path, new LogRotation(MaxBytes: 10, Daily: false, Keep: 2, Compress: compress)))
+        {
+            foreach (string part in (string[])["11111111", "22222222", "33333333", "44444444"])
+            {
+                output.Write(Encoding.ASCII.GetBytes(part));
+            }
+        }
+
+        string suffix = compress ? ".gz" : "";
+        Assert.Equal("44444444", File.ReadAllText(path));
+        Assert.Equal("33333333", Read(path + ".1" + suffix, compress));
+        Assert.Equal("22222222", Read(path + ".2" + suffix, compress));
+        Assert.Equal(3, Directory.GetFiles(_directory).Length);
+    }
+
+    [Fact]
+    public void Reopen_follows_an_outside_rename()
+    {
+        string path = PathOf("o.log");
+        using var output = new FileLogOutput(path);
+        output.Write("1"u8);
+        File.Move(path, path + ".old");
+        output.Write("2"u8);
+        output.Reopen();
+        output.Write("3"u8);
+        output.Dispose();
+        Assert.Equal("12", File.ReadAllText(path + ".old"));
+        Assert.Equal("3", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Error_log_escapes_numbers_and_limits_repeats()
+    {
+        string path = PathOf("e.log");
+        using (var pump = new LogPump())
+        {
+            var log = new ErrorLog(pump.Open(new FileLogOutput(path), LogOverflow.Drop), LogLevel.Notice);
+            log.Write(LogLevel.Info, LogEvent.Started, "hidden");
+            for (int i = 0; i < 100; i++)
+            {
+                log.Write(LogLevel.Error, LogEvent.AcceptFailed, "bad\r\nforged \u202Eline");
+            }
+
+            Thread.Sleep(1100);
+            log.ReportSuppressed();
+        }
+
+        string[] lines = File.ReadAllLines(path);
+        Assert.Equal(ErrorLog.BurstPerSecond + 1, lines.Length);
+        Assert.Matches(@"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \[error\] \d+: E2002 bad\\u000D\\u000Aforged \\u202Eline$", lines[0]);
+        Assert.Contains("80 more messages like E2002", lines[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Writing_does_not_allocate()
+    {
+        using var pump = new LogPump();
+        LogChannel channel = pump.Open(new FailingOutput(), LogOverflow.Drop);
+        byte[] entry = new byte[50];
+        channel.Write(entry);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            channel.Write(entry);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    private static string Read(string path, bool compressed)
+    {
+        using Stream file = File.OpenRead(path);
+        using Stream source = compressed ? new GZipStream(file, CompressionMode.Decompress) : file;
+        using var reader = new StreamReader(source);
+        return reader.ReadToEnd();
+    }
+
+    private sealed class StuckOutput : LogOutput
+    {
+        public readonly ManualResetEventSlim Release = new(false);
+        public long Bytes;
+
+        public override string Name => "stuck";
+
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            Release.Wait();
+            Bytes += bytes.Length;
+        }
+    }
+
+    private sealed class FailingOutput : LogOutput
+    {
+        public volatile bool Fail;
+        public long Bytes;
+
+        public override string Name => "failing";
+
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (Fail)
+            {
+                throw new IOException("disk full");
+            }
+
+            Bytes += bytes.Length;
+        }
+    }
+}

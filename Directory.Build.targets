@@ -1,0 +1,51 @@
+<Project>
+  <!--
+    The layers of the project.
+    A project in src/ may reference only projects in a lower layer.
+    A new project must be added here before it will build.
+  -->
+  <ItemGroup>
+    <NwsLayer Include="NETWebServer.Core" Layer="0" />
+    <NwsLayer Include="NETWebServer.Platform" Layer="1" />
+    <NwsLayer Include="NETWebServer.Configuration" Layer="1" />
+    <NwsLayer Include="NETWebServer.Logging" Layer="2" />
+    <NwsLayer Include="NETWebServer.Net" Layer="2" />
+    <NwsLayer Include="NETWebServer.Protocols.Http1" Layer="2" />
+    <NwsLayer Include="NETWebServer.Http" Layer="4" />
+    <NwsLayer Include="NETWebServer.Http.Server" Layer="5" />
+    <NwsLayer Include="NETWebServer.Server" Layer="7" />
+  </ItemGroup>
+
+  <Target Name="NwsCheckLayers" BeforeTargets="CoreCompile;ResolveProjectReferences" Condition="'$(NwsArea)' == 'src'">
+    <ItemGroup>
+      <_NwsRef Include="@(ProjectReference->'%(Filename)')" />
+      <_NwsSelf Include="$(MSBuildProjectName)" />
+      <!-- Batching on Identity joins each reference with its row in the table -->
+      <_NwsSelfRow Include="@(NwsLayer)" Condition="'%(Identity)' != '' and '@(_NwsSelf)' != '' and '@(NwsLayer)' != ''" />
+      <_NwsRefRow Include="@(NwsLayer)" Condition="'%(Identity)' != '' and '@(_NwsRef)' != '' and '@(NwsLayer)' != ''" />
+      <_NwsUnknown Include="@(_NwsRef)" Exclude="@(NwsLayer)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_NwsSelfLayer>@(_NwsSelfRow->'%(Layer)')</_NwsSelfLayer>
+    </PropertyGroup>
+    <Error Condition="'$(_NwsSelfLayer)' == ''" Code="NWS001"
+           Text="$(MSBuildProjectName) has no row in the layer table in Directory.Build.targets." />
+    <Error Condition="'@(_NwsUnknown)' != ''" Code="NWS001"
+           Text="$(MSBuildProjectName) references projects that are not in the layer table: @(_NwsUnknown)." />
+    <Error Condition="'%(_NwsRefRow.Layer)' != '' and '%(_NwsRefRow.Layer)' &gt;= '$(_NwsSelfLayer)'" Code="NWS002"
+           Text="$(MSBuildProjectName) (layer $(_NwsSelfLayer)) may not reference %(_NwsRefRow.Identity) (layer %(_NwsRefRow.Layer)). Only lower layers are allowed." />
+  </Target>
+
+  <Target Name="NwsCheckDependencies" BeforeTargets="CollectPackageReferences;CoreCompile" Condition="'$(NwsArea)' == 'src'">
+    <ItemGroup>
+      <_NwsPackage Include="@(PackageReference)" Condition="'%(PackageReference.IsImplicitlyDefined)' != 'true'" />
+      <_NwsFramework Include="@(FrameworkReference)" Exclude="Microsoft.NETCore.App" />
+    </ItemGroup>
+    <Error Condition="'@(_NwsPackage)' != ''" Code="NWS003"
+           Text="$(MSBuildProjectName) may not use NuGet packages: @(_NwsPackage)." />
+    <Error Condition="'@(_NwsFramework)' != ''" Code="NWS003"
+           Text="$(MSBuildProjectName) may only use Microsoft.NETCore.App, not: @(_NwsFramework)." />
+    <Error Condition="'$(AllowUnsafeBlocks)' == 'true' and '$(MSBuildProjectName)' != 'NETWebServer.Platform' and '$(MSBuildProjectName)' != 'NETWebServer.Platform.Process'" Code="NWS004"
+           Text="$(MSBuildProjectName) may not enable unsafe code." />
+  </Target>
+</Project>
