@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bin binary
+*.png binary
+# Test inputs must keep their exact bytes
+tests/**/corpus/** -text
+tests/**/data/** -text
+bench/requests/** -text

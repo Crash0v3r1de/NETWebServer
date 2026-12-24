@@ -1,0 +1,13 @@
+artifacts/
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.binlog
+TestResults/
+bench/results/*
+!bench/results/README.md
+!bench/results/incoming/
+bench/results/incoming/*
+!bench/results/incoming/README.md
