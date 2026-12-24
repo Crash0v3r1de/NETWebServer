@@ -28,4 +28,14 @@
     <Project Path="tests/NETWebServer.Protocols.Http1.Tests/NETWebServer.Protocols.Http1.Tests.csproj" />
     <Project Path="tests/NETWebServer.Server.Tests/NETWebServer.Server.Tests.csproj" />
   </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/NETWebServer.Bench.Common/NETWebServer.Bench.Common.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Engine/NETWebServer.Bench.Engine.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Hybrid/NETWebServer.Bench.Hybrid.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Kestrel/NETWebServer.Bench.Kestrel.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Own/NETWebServer.Bench.Own.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Report/NETWebServer.Bench.Report.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Runner/NETWebServer.Bench.Runner.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Tests/NETWebServer.Bench.Tests.csproj" />
+  </Folder>
 </Solution>

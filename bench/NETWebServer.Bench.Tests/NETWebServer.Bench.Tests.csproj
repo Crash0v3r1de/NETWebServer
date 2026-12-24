@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);xUnit1051;CA1707;CA1861</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <Using Include="Xunit" />
+    <Content Include="../*.conf" Link="bench/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../requests/*" Link="bench/requests/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Common/NETWebServer.Bench.Common.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Report/NETWebServer.Bench.Report.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Runner/NETWebServer.Bench.Runner.csproj" />
+  </ItemGroup>
+</Project>

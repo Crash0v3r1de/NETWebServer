@@ -1,0 +1,14 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <!-- The same for every subject, so that a difference in the results comes from the engine. -->
+    <BenchServerGC Condition="'$(BenchServerGC)' == ''">false</BenchServerGC>
+    <BenchConcurrentGC Condition="'$(BenchConcurrentGC)' == ''">true</BenchConcurrentGC>
+    <ServerGarbageCollection>$(BenchServerGC)</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>$(BenchConcurrentGC)</ConcurrentGarbageCollection>
+    <IsAotCompatible Condition="!$(MSBuildProjectName.EndsWith('.Tests'))">true</IsAotCompatible>
+    <!-- Native AOT adds compiler packages whose version follows the SDK, so a lock file would differ between systems. -->
+    <RestorePackagesWithLockFile Condition="!$(MSBuildProjectName.EndsWith('.Tests'))">false</RestorePackagesWithLockFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nws-bench</AssemblyName>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Common/NETWebServer.Bench.Common.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Report/NETWebServer.Bench.Report.csproj" />
+    <InternalsVisibleTo Include="NETWebServer.Bench.Tests" />
+  </ItemGroup>
+</Project>

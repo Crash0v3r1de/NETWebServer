@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>nws-bench-kestrel</AssemblyName>
+    <PublishAot>true</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Allowed only in bench/. Nothing here ships. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../NETWebServer.Bench.Common/NETWebServer.Bench.Common.csproj" />
+    <ProjectReference Include="../NETWebServer.Bench.Engine/NETWebServer.Bench.Engine.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+  </ItemGroup>
+</Project>

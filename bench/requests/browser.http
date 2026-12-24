@@ -1,0 +1,20 @@
+GET / HTTP/1.1
+sec-ch-ua: "Chromium";v="140", "Not=A?Brand";v="24"
+sec-ch-ua-mobile: ?0
+sec-ch-ua-platform: "Windows"
+Upgrade-Insecure-Requests: 1
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36
+Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8
+Sec-Fetch-Site: same-origin
+Sec-Fetch-Mode: navigate
+Sec-Fetch-User: ?1
+Sec-Fetch-Dest: document
+Referer: https://www.example.com/products/category/list?page=2&sort=price
+Accept-Encoding: gzip, deflate, br, zstd
+Accept-Language: en-GB,en;q=0.9,nl;q=0.8,de;q=0.7
+Cookie: session=7f3b0c5a9e1d4826b7f3c0a59e1d4826; theme=dark; consent=analytics%3Dfalse%26marketing%3Dfalse; cart=3f2a91bc; last_seen=1767225600; ab_test=variant-b
+Cache-Control: max-age=0
+priority: u=0, i
+DNT: 1
+X-Requested-With: XMLHttpRequest
+If-None-Match: "5f3c-61a2b3c4d5e6f"
