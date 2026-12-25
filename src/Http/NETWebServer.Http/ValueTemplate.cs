@@ -40,6 +40,9 @@ public sealed class ValueTemplate
     /// <summary>The text before the first variable.</summary>
     public ReadOnlySpan<byte> Prefix => _constant ?? (_parts.Length > 0 ? _parts[0].Text : null);
 
+    /// <summary>Text that is used as it is, even if it contains a dollar sign.</summary>
+    public static ValueTemplate Literal(string text) => new([new Part(Encoding.UTF8.GetBytes(text), null, false)]);
+
     /// <summary>Compiles one parameter. Reports an error and returns null if it is not valid.</summary>
     public static ValueTemplate? Compile(DirectiveContext context, int arg)
     {

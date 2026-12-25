@@ -45,6 +45,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
     public bool KeepAlive { get; set; }
 
+    /// <summary>Whether the response changes the protocol.</summary>
+    public bool IsUpgrade { get; private set; }
+
     /// <summary>Whether the response body is sent in chunks.</summary>
     public bool ChunkedResponse { get; set; }
 
@@ -109,9 +112,11 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>What was read for this request. A body that no handler wanted may not have been read.</summary>
     public override long RequestLength => _parser.Examined + BodyReceived + BodyFraming;
 
-    public void Begin(Http1Connection connection, HttpServices services, Transport transport, long connectionId, int number, bool pipelined)
+    public void Begin(Http1Connection connection, HttpServices services, Transport transport, long connectionId, int number, bool pipelined, ProxyPreface? preface)
     {
-        Begin();
+        Begin(transport.Client);
+        Preface = preface;
+        IsUpgrade = false;
         _parser.Reset();
         _connection = connection;
         Services = services;
@@ -131,7 +136,6 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         KeepAlive = false;
         ChunkedResponse = false;
         Tls = transport as TlsTransport;
-        Client = transport.Client;
         Local = transport.Local;
         ConnectionId = connectionId;
         ConnectionRequests = number;
@@ -205,6 +209,27 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
 
         value = default;
         return false;
+    }
+
+    public override int RequestHeaderCount => _parser.Headers.Length;
+
+    public override RequestHeader GetRequestHeader(int index)
+    {
+        HeaderField field = _parser.Headers[index];
+        return new RequestHeader(field.Name.In(Head), field.Value.In(Head), field.Known);
+    }
+
+    public override bool IsConnectionHeader(ReadOnlySpan<byte> name) => _parser.IsNamedByConnection(Head, name);
+
+    public override bool WantsUpgrade => _parser.WantsUpgrade && _parser.MinorVersion == 1;
+
+    public override bool IsClientGone => _connection?.IsClientGone == true;
+
+    public override ValueTask<IClientTunnel> UpgradeAsync()
+    {
+        IsUpgrade = true;
+        KeepAlive = false;
+        return _connection!.UpgradeAsync(this);
     }
 
     public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => _connection!.ReadBodyAsync(this, buffer);

@@ -48,7 +48,8 @@ internal sealed class KestrelExchange : HttpExchange
 
     public void Begin(IFeatureCollection features)
     {
-        Begin();
+        IHttpConnectionFeature? ends = features.Get<IHttpConnectionFeature>();
+        Begin(ends?.RemoteIpAddress is { } peer ? ClientAddress.From(new System.Net.IPEndPoint(peer, ends.RemotePort)) : default);
         _features = features;
         _request = features.GetRequiredFeature<IHttpRequestFeature>();
         _response = features.GetRequiredFeature<IHttpResponseFeature>();
@@ -70,10 +71,9 @@ internal sealed class KestrelExchange : HttpExchange
         ReadOnlySpan<char> host = _request.Headers.Host.ToString();
         int colon = host.LastIndexOf(':');
         _host = Keep(colon < 0 || host[^1] == ']' ? host : host[..colon]);
-        if (features.Get<IHttpConnectionFeature>() is { RemoteIpAddress: { } remote, LocalIpAddress: { } local } connection)
+        if (ends?.LocalIpAddress is { } local)
         {
-            Client = ClientAddress.From(new System.Net.IPEndPoint(remote, connection.RemotePort));
-            Local = ClientAddress.From(new System.Net.IPEndPoint(local, connection.LocalPort));
+            Local = ClientAddress.From(new System.Net.IPEndPoint(local, ends.LocalPort));
         }
     }
 

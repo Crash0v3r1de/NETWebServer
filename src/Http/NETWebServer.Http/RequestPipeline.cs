@@ -213,6 +213,7 @@ public class RequestPipeline(ErrorLog log)
             }
         }
 
+        exchange.IsPathOfLocation = true;
         if (exchange.RequestContentLength > exchange.Location.MaxBodyBytes && !exchange.InErrorPage)
         {
             // Known from the head, so no handler runs and no body is read.

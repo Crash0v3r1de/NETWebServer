@@ -74,6 +74,13 @@ internal sealed class PipeTransport : Transport
         }
     }
 
+    /// <summary>A pipe has two independent directions already.</summary>
+    public override void AllowBothDirections()
+    {
+    }
+
+    public override bool IsReadable(out bool ended) => ended = _closed;
+
     public override ValueTask ShutdownSendAsync()
     {
         _output.Complete();

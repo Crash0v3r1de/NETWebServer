@@ -6,7 +6,7 @@ using NETWebServer.Platform;
 namespace NETWebServer.Http;
 
 /// <summary>The <c>ssl_*</c> directives of one block.</summary>
-internal sealed class TlsSettings : IConfigSettings
+public sealed class TlsSettings : IConfigSettings
 {
     private static readonly string[] HttpAndServer = ["http", "server"];
 
@@ -45,7 +45,7 @@ internal sealed class TlsSettings : IConfigSettings
     }
 
     /// <summary>Loads the files. Reports a problem at <paramref name="location"/> and returns null if they cannot be used.</summary>
-    public TlsServer? Load(ConfigLocation location, List<ConfigProblem> errors)
+    internal TlsServer? Load(ConfigLocation location, List<ConfigProblem> errors)
     {
         if (_reject != true && (_certificate is null || _key is null))
         {
@@ -74,14 +74,18 @@ internal sealed class TlsSettings : IConfigSettings
         }
     }
 
-    private static SslProtocols DefaultProtocols => SystemInfo.HasTls13 ? SslProtocols.Tls12 | SslProtocols.Tls13 : SslProtocols.Tls12;
+    /// <summary>TLS 1.2 and 1.3, as far as the operating system has them.</summary>
+    public static SslProtocols DefaultProtocols => SystemInfo.HasTls13 ? SslProtocols.Tls12 | SslProtocols.Tls13 : SslProtocols.Tls12;
 
     private static TlsSettings Of(DirectiveContext context) => context.Scope.Get<TlsSettings>();
 
-    private static void SetKey(DirectiveContext context)
+    private static void SetKey(DirectiveContext context) => Of(context)._key = KeyPath(context);
+
+    /// <summary>Reads the path of a private key, and reports it if others can read the file.</summary>
+    public static string KeyPath(DirectiveContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
         string path = context.Document.ResolveConfigPath(context.Arg(0));
-        Of(context)._key = path;
         try
         {
             switch (KeyFile.ExposureOf(path))
@@ -98,10 +102,16 @@ internal sealed class TlsSettings : IConfigSettings
         {
             context.Error(0, $"cannot read \"{path}\": {e.Message}");
         }
+
+        return path;
     }
 
-    private static void SetProtocols(DirectiveContext context)
+    private static void SetProtocols(DirectiveContext context) => Of(context)._protocols = ReadProtocols(context);
+
+    /// <summary>Reads a list of protocol versions. Reports an error and returns null if it cannot be used.</summary>
+    public static SslProtocols? ReadProtocols(DirectiveContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var protocols = SslProtocols.None;
         for (int i = 0; i < context.ArgCount; i++)
         {
@@ -115,10 +125,10 @@ internal sealed class TlsSettings : IConfigSettings
                     break;
                 case "TLSv1" or "TLSv1.1" or "SSLv2" or "SSLv3":
                     context.Error(i, $"\"{context.Arg(i)}\" is not secure and not supported");
-                    return;
+                    return null;
                 default:
                     context.Error(i, $"unknown protocol \"{context.Arg(i)}\"; use \"TLSv1.2\" and \"TLSv1.3\"");
-                    return;
+                    return null;
             }
         }
 
@@ -126,15 +136,15 @@ internal sealed class TlsSettings : IConfigSettings
         {
             if (protocols == SslProtocols.Tls13)
             {
-                context.Error("TLS 1.3 is not available on this version of Windows, so no client could connect");
-                return;
+                context.Error("TLS 1.3 is not available on this version of Windows, so no connection could be made");
+                return null;
             }
 
             context.Warn("TLS 1.3 is not available on this version of Windows; only TLS 1.2 is used");
             protocols = SslProtocols.Tls12;
         }
 
-        Of(context)._protocols = protocols;
+        return protocols;
     }
 
     private static void SetVerification(DirectiveContext context)

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
+    <ProjectReference Include="../../src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
+    <ProjectReference Include="../../src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
+    <Compile Include="../NETWebServer.Http.Server.Tests/TestServer.cs" Link="TestServer.cs" />
+    <Compile Include="../NETWebServer.Http.Server.Tests/LocalTraffic.cs" Link="LocalTraffic.cs" />
+    <Compile Include="../NETWebServer.Http.Features.Tests/Certificates.cs" Link="Certificates.cs" />
+  </ItemGroup>
+</Project>

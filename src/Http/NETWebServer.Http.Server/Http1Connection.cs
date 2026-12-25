@@ -4,6 +4,7 @@ using NETWebServer.Logging;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
+using NETWebServer.Protocols.Preface;
 
 namespace NETWebServer.Http.Server;
 
@@ -52,6 +53,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private BufferLease _output;
     private int _outputLength;
     private long _sendTimeoutMs;
+    private ProxyPreface? _preface;
 
     // Everything the network accepted on this connection, for true byte counts in the log.
     private long _sentTotal;
@@ -120,6 +122,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         {
             _ = UseCurrentSettings();
             _sendTimeoutMs = Current.Settings.DefaultServer.Root.SendTimeoutMs;
+            if (Current.Settings.LoadBalancers is { } trusted && !await ReadPrefaceAsync(trusted).ConfigureAwait(false))
+            {
+                return;
+            }
+
             if (Current.Tls is { } tls)
             {
                 _transport = new TlsTransport(_transport, tls);
@@ -191,7 +198,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
                 requests++;
                 exchange = Current.Exchanges.Rent();
-                exchange.Begin(this, _endpoint.Services, _transport, Id, requests, pipelined);
+                exchange.Begin(this, _endpoint.Services, _transport, Id, requests, pipelined, _preface);
                 exchange.Server = Current.Settings.DefaultServer;
                 ParseStatus status = await ReadHeadAsync(exchange).ConfigureAwait(false);
                 if (status == ParseStatus.NeedMore)
@@ -293,8 +300,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         }
     }
 
-    /// <summary>A connection cannot begin or stop using TLS half way.</summary>
-    private static bool CanChange(ListenerState from, ListenerState to) => (from.Tls is null) == (to.Tls is null);
+    /// <summary>A connection cannot begin or stop using TLS or the PROXY protocol half way.</summary>
+    private static bool CanChange(ListenerState from, ListenerState to) =>
+        (from.Tls is null) == (to.Tls is null) && (from.Settings.LoadBalancers is null) == (to.Settings.LoadBalancers is null);
 
     // --- Requests ---
 
@@ -870,7 +878,11 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             writer.Append("\r\n"u8);
         }
 
-        if (!exchange.KeepAlive)
+        if (exchange.IsUpgrade)
+        {
+            writer.Append("Connection: upgrade\r\n"u8);
+        }
+        else if (!exchange.KeepAlive)
         {
             writer.Append("Connection: close\r\n"u8);
         }
@@ -1107,6 +1119,119 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         _output.Return();
         _output = default;
         _outputLength = 0;
+    }
+
+    // --- Load balancers and other protocols ---
+
+    /// <summary>Whether the client has certainly closed the connection. Data that arrived first hides it.</summary>
+    internal bool IsClientGone => _transport.IsReadable(out bool ended) && ended;
+
+    /// <summary>Reads the header that a load balancer sends first. Returns false if the connection must be closed.</summary>
+    private async ValueTask<bool> ReadPrefaceAsync(IReadOnlyList<AddressRange> trusted)
+    {
+        if (!RealIpSettings.Contains(trusted, _transport.Client))
+        {
+            _endpoint.Log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {_transport.Client} is not a load balancer named by \"set_real_ip_from\", and only those may connect here");
+            return false;
+        }
+
+        _endpoint.Timers.Schedule(_timer, Current.Settings.DefaultServer.HeaderTimeoutMs);
+        while (true)
+        {
+            if (!await FillAsync().ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            ProxyHeaderStatus status = ProxyHeader.Parse(_input.Span[.._end], out int consumed, out ProxyEnd source, out ProxyEnd destination);
+            if (status == ProxyHeaderStatus.NeedMore)
+            {
+                continue;
+            }
+
+            if (status == ProxyHeaderStatus.Error || !TimerWheel.Cancel(_timer))
+            {
+                _endpoint.Log.Write(LogLevel.Info, LogEvent.RequestRejected, $"load balancer {_transport.Client} did not send a valid header of the PROXY protocol");
+                return false;
+            }
+
+            _preface = status == ProxyHeaderStatus.Local ? null
+                : new ProxyPreface(ClientAddress.From(source.Address, source.Port), ClientAddress.From(destination.Address, destination.Port));
+            if (consumed < _end)
+            {
+                _transport = new PrefacedTransport(_transport, _input.Span[consumed.._end].ToArray());
+            }
+
+            ReturnBuffers();
+            return true;
+        }
+    }
+
+    /// <summary>Sends the head of a 101 response and gives the connection to a handler.</summary>
+    internal async ValueTask<IClientTunnel> UpgradeAsync(Http1Exchange exchange)
+    {
+        exchange.Status = 101;
+        exchange.PrepareHead();
+        if (!await WriteHeadAsync(exchange).ConfigureAwait(false) || !await FlushAsync().ConfigureAwait(false))
+        {
+            throw ClientGone();
+        }
+
+        // Such a connection may stay open for hours. Only the request head is needed until the end, for the log.
+        _output.Return();
+        _output = default;
+        _transport.AllowBothDirections();
+        return new Tunnel(this, exchange);
+    }
+
+    /// <summary>The time limits are the handler's own from here on.</summary>
+    private sealed class Tunnel(Http1Connection connection, Http1Exchange exchange) : IClientTunnel
+    {
+        public ValueTask<IoResult> WaitForDataAsync() =>
+            connection._start < connection._end ? new(new IoResult(0, System.Net.Sockets.SocketError.Success)) : connection._transport.WaitForDataAsync();
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        public async ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer)
+        {
+            IoResult result;
+            if (connection._start < connection._end)
+            {
+                // What arrived together with the request.
+                int count = Math.Min(buffer.Length, connection._end - connection._start);
+                connection._input.Memory.Slice(connection._start, count).CopyTo(buffer);
+                connection._start += count;
+                result = new IoResult(count, System.Net.Sockets.SocketError.Success);
+            }
+            else
+            {
+                result = await connection._transport.ReceiveAsync(buffer).ConfigureAwait(false);
+            }
+
+            exchange.BodyReceived += Math.Max(result.Bytes, 0);
+            return result;
+        }
+
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        public async ValueTask<bool> SendAsync(ReadOnlyMemory<byte> data)
+        {
+            exchange.CountQueued(0, data.Length);
+            while (!data.IsEmpty)
+            {
+                IoResult result = await connection._transport.SendAsync(data).ConfigureAwait(false);
+                if (!connection.CountSent(result))
+                {
+                    return false;
+                }
+
+                data = data[result.Bytes..];
+            }
+
+            return true;
+        }
+
+        public ValueTask ShutdownSendAsync() => connection._transport.ShutdownSendAsync();
+
+        public void Close() => connection._transport.Close();
     }
 
     // --- Waiting and closing ---

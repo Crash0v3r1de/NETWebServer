@@ -75,4 +75,9 @@ public enum LogEvent
     RequestRejected = 3000,
     RequestFailed = 3001,
     RequestLimited = 3002,
+
+    // 4000: servers behind the proxy
+    UpstreamFailed = 4000,
+    UpstreamUnavailable = 4001,
+    UpstreamNotResolved = 4002,
 }

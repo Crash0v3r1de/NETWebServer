@@ -52,9 +52,6 @@ public sealed class TlsConfigurationException(string message) : Exception(messag
 /// <summary>The certificate and rules of one server, ready for handshakes.</summary>
 public sealed class TlsServer : IDisposable
 {
-    private const int MaxFileBytes = 1024 * 1024;
-    private const int MinRsaBits = 2048;
-
     private readonly X509Certificate2Collection _authorities = [];
     private X509Certificate2? _certificate;
 
@@ -112,25 +109,19 @@ public sealed class TlsServer : IDisposable
 
     private void Load(TlsServerSettings settings)
     {
-        X509Certificate2Collection chain = ReadCertificates(settings.CertificateFile);
+        X509Certificate2Collection chain = PemFiles.ReadCertificates(settings.CertificateFile);
         X509Certificate2 leaf = chain[0];
         chain.RemoveAt(0);
-        _certificate = AddKey(leaf, settings);
+        _certificate = PemFiles.AddKey(leaf, settings.CertificateFile, settings.KeyFile);
         leaf.Dispose();
 
-        // Clients have the root already or do not trust it. On Windows, .NET would also copy it to a
-        // certificate store, where it stays.
-        foreach (X509Certificate2 root in chain.Where(c => c.SubjectName.RawData.AsSpan().SequenceEqual(c.IssuerName.RawData)).ToList())
-        {
-            chain.Remove(root);
-            root.Dispose();
-        }
+        PemFiles.RemoveRoots(chain);
 
         if (settings.Verification != ClientVerification.Off)
         {
             if (settings.ClientAuthorityFile is { } file)
             {
-                _authorities.AddRange(ReadCertificates(file));
+                _authorities.AddRange(PemFiles.ReadCertificates(file));
             }
             else if (settings.Verification != ClientVerification.OptionalNoCa)
             {
@@ -181,102 +172,6 @@ public sealed class TlsServer : IDisposable
             policy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
             Options.CertificateChainPolicy = policy;
             Options.RemoteCertificateValidationCallback = TlsTransport.CheckClient;
-        }
-    }
-
-    private static X509Certificate2Collection ReadCertificates(string file)
-    {
-        var result = new X509Certificate2Collection();
-        char[] text = ReadText(file);
-        try
-        {
-            result.ImportFromPem(text);
-        }
-        catch (CryptographicException)
-        {
-            throw new TlsConfigurationException($"\"{file}\" is not a valid certificate file in PEM form");
-        }
-
-        return result.Count > 0 ? result : throw new TlsConfigurationException($"there is no certificate in \"{file}\"");
-    }
-
-    private static X509Certificate2 AddKey(X509Certificate2 certificate, TlsServerSettings settings)
-    {
-        if (certificate.GetRSAPublicKey() is { } rsa)
-        {
-            using (rsa)
-            {
-                if (rsa.KeySize < MinRsaBits)
-                {
-                    throw new TlsConfigurationException($"the RSA key of \"{settings.CertificateFile}\" has only {rsa.KeySize} bits; at least {MinRsaBits} are needed");
-                }
-            }
-        }
-
-        char[] key = ReadText(settings.KeyFile);
-        try
-        {
-            if (key.AsSpan().Contains("ENCRYPTED", StringComparison.Ordinal))
-            {
-                throw new TlsConfigurationException($"the key in \"{settings.KeyFile}\" is protected with a password, which is not supported");
-            }
-
-            X509Certificate2 pair;
-            try
-            {
-                pair = X509Certificate2.CreateFromPem(certificate.ExportCertificatePem(), key);
-            }
-            catch (Exception e) when (e is CryptographicException or ArgumentException)
-            {
-                throw new TlsConfigurationException($"the key in \"{settings.KeyFile}\" is not valid or does not belong to \"{settings.CertificateFile}\"");
-            }
-
-            if (!OperatingSystem.IsWindows())
-            {
-                return pair;
-            }
-
-            // Schannel can use only keys that are in a key store.
-            byte[] stored = pair.Export(X509ContentType.Pkcs12);
-            pair.Dispose();
-            try
-            {
-                return X509CertificateLoader.LoadPkcs12(stored, null);
-            }
-            catch (CryptographicException e)
-            {
-                throw new TlsConfigurationException($"Windows cannot store the key in \"{settings.KeyFile}\": {e.Message}");
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(stored);
-            }
-        }
-        finally
-        {
-            Array.Clear(key);
-        }
-    }
-
-    private static char[] ReadText(string file)
-    {
-        try
-        {
-            using FileStream stream = File.OpenRead(file);
-            if (stream.Length > MaxFileBytes)
-            {
-                throw new TlsConfigurationException($"\"{file}\" is too large for a certificate or key");
-            }
-
-            byte[] bytes = new byte[stream.Length];
-            stream.ReadExactly(bytes);
-            char[] text = Encoding.Latin1.GetChars(bytes);
-            CryptographicOperations.ZeroMemory(bytes);
-            return text;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            throw new TlsConfigurationException($"cannot read \"{file}\": {e.Message}");
         }
     }
 }

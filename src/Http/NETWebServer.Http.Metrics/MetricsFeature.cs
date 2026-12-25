@@ -79,7 +79,7 @@ internal sealed class MetricsHandler(bool remote) : IPhaseHandler, IServerResour
         }
 
         // How busy the server is helps an attacker, so other computers are allowed only on purpose.
-        if (!remote && !IPAddress.IsLoopback(exchange.Client.ToIPAddress()))
+        if (!remote && !(IPAddress.IsLoopback(exchange.Client.ToIPAddress()) && IPAddress.IsLoopback(exchange.Peer.ToIPAddress())))
         {
             throw new HttpFailure(403, "metrics are for this computer only; \"metrics remote\" changes that");
         }

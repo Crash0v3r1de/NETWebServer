@@ -71,6 +71,8 @@ internal sealed class ProcessMetrics(ConnectionTable connections, HttpServices s
         {
             text.Add(new DateTimeOffset(certificate.Min()).ToUnixTimeSeconds(), ("subject", certificate.Key));
         }
+
+        _http?.WriteMetrics(text);
     }
 
     private static void WriteZones(MetricsText text, IReadOnlyList<(ZoneId Id, LimitZone Zone)> zones, Func<LimitZone, double> value)

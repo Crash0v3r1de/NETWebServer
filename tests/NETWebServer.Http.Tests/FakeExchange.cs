@@ -16,7 +16,7 @@ internal sealed class FakeExchange : HttpExchange
         Begin();
         Method = Protocols.Http1.HttpMethod.Get;
         var budget = new MemoryBudget(1 << 24);
-        Services = new HttpServices(new BufferPool(budget), budget, new Logging.ErrorLog(null, Logging.LogLevel.Critical));
+        Services = new HttpServices(new BufferPool(budget), budget, new Logging.ErrorLog(null, Logging.LogLevel.Critical), new TimerWheel(startThread: false));
     }
 
     public static FakeExchange For(string target, params (string Name, string Value)[] headers)

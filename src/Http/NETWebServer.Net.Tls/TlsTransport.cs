@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -22,31 +21,16 @@ public sealed class TlsEndpoint(Func<string?, TlsServer?> select, HandshakeGate 
     internal TlsServer? Select(string? name) => select(name);
 }
 
-/// <summary>An encrypted connection on top of another transport.</summary>
-public sealed class TlsTransport : Transport
+/// <summary>An encrypted connection from a client.</summary>
+public sealed class TlsTransport : SecureTransport
 {
-    /// <summary>Measured idle cost on top of the plain connection, rounded up. Most of it is native memory.</summary>
-    public static readonly int BytesPerConnection = OperatingSystem.IsWindows() ? 12 * 1024 : 28 * 1024;
-
-    /// <summary>The most data in one TLS record. SslStream sends each record on its own anyway.</summary>
-    private const int MaxRecordBytes = 16 * 1024;
-
-    private readonly Transport _inner;
     private readonly TlsEndpoint _endpoint;
-    private readonly TransportStream _stream;
-    private readonly ClientStream _ssl;
-    private bool _charged;
-    private bool _open;
 
     public TlsTransport(Transport inner, TlsEndpoint endpoint)
+        : base(inner, stream => new ClientStream(stream))
     {
-        ArgumentNullException.ThrowIfNull(inner);
-        _inner = inner;
         _endpoint = endpoint;
-        _stream = new TransportStream(inner);
-        _ssl = new ClientStream(_stream, this);
-        Client = inner.Client;
-        Local = inner.Local;
+        ((ClientStream)Ssl).Owner = this;
     }
 
     /// <summary>The server whose certificate was used. Known after <see cref="OpenAsync"/>.</summary>
@@ -71,95 +55,40 @@ public sealed class TlsTransport : Transport
     public override async ValueTask<OpenResult> OpenAsync()
     {
         // Memory for the handshake is used only once the client has said something.
-        if (await _inner.WaitForDataAsync().ConfigureAwait(false) is { Ok: false })
+        if (await Inner.WaitForDataAsync().ConfigureAwait(false) is { Ok: false })
         {
             return new OpenResult(false, null);
         }
 
-        if (!_endpoint.Budget.TryCharge(MemoryUse.Tls, BytesPerConnection))
+        if (!TryCharge(_endpoint.Budget))
         {
             return new OpenResult(false, "the memory budget is used up");
         }
 
-        _charged = true;
         LinkedListNode<TlsTransport> place = _endpoint.Gate.Enter(this);
         try
         {
-            await _ssl.AuthenticateAsServerAsync(SelectAsync, this, CancellationToken.None).ConfigureAwait(false);
-            Protocol = _ssl.SslProtocol;
-            CipherSuite = _ssl.NegotiatedCipherSuite;
+            await Ssl.AuthenticateAsServerAsync(SelectAsync, this, CancellationToken.None).ConfigureAwait(false);
+            Protocol = Ssl.SslProtocol;
+            CipherSuite = Ssl.NegotiatedCipherSuite;
             if (Server.Verification != ClientVerification.Off)
             {
-                ClientCertificate = _ssl.RemoteCertificate as X509Certificate2;
+                ClientCertificate = Ssl.RemoteCertificate as X509Certificate2;
             }
 
-            _open = true;
-            return new OpenResult(_stream.Error == SocketError.Success, null);
+            IsOpen = true;
+            return new OpenResult(StreamError == SocketError.Success, null);
         }
         catch (Exception e)
         {
             // Clients cause many kinds of exceptions here, and all of them mean the same.
-            return new OpenResult(false, _stream.Error != SocketError.Success ? "the connection was closed" : (e.InnerException ?? e).Message);
+            return new OpenResult(false, Describe(e));
         }
         finally
         {
             _endpoint.Gate.Leave(place);
         }
     }
-
-    public override ValueTask<IoResult> WaitForDataAsync() => ReceiveAsync(Memory<byte>.Empty);
-
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public override async ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer)
-    {
-        try
-        {
-            int count = await _ssl.ReadAsync(buffer).ConfigureAwait(false);
-            return new IoResult(count, _stream.Error);
-        }
-        catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException or InvalidOperationException)
-        {
-            return new IoResult(0, Failure);
-        }
-    }
-
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public override async ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data)
-    {
-        // One record at a time, so that after a failure the bytes counted as sent are really sent.
-        int count = Math.Min(data.Length, MaxRecordBytes);
-        try
-        {
-            await _ssl.WriteAsync(data[..count]).ConfigureAwait(false);
-            return _stream.Error == SocketError.Success ? new IoResult(count, SocketError.Success) : new IoResult(0, _stream.Error);
-        }
-        catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException or InvalidOperationException)
-        {
-            return new IoResult(0, Failure);
-        }
-    }
-
-    public override async ValueTask ShutdownSendAsync()
-    {
-        if (_open)
-        {
-            try
-            {
-                // Tells the client that the response was not cut off by somebody in between.
-                await _ssl.ShutdownAsync().ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException or InvalidOperationException)
-            {
-                // The client is already gone.
-            }
-        }
-
-        await _inner.ShutdownSendAsync().ConfigureAwait(false);
-    }
-
-    public override void Close() => _inner.Close();
-
-    public override void Abort() => _inner.Abort();
 
     /// <summary>Remembers the result of the checks. The request is refused later, with an explanation.</summary>
     internal static bool CheckClient(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
@@ -195,19 +124,11 @@ public sealed class TlsTransport : Transport
     {
         if (disposing)
         {
-            _ssl.Dispose();
-            _stream.Dispose();
             ClientCertificate?.Dispose();
-            _inner.Dispose();
-            if (_charged)
-            {
-                _charged = false;
-                _endpoint.Budget.Release(MemoryUse.Tls, BytesPerConnection);
-            }
         }
-    }
 
-    private SocketError Failure => _stream.Error == SocketError.Success ? SocketError.ConnectionReset : _stream.Error;
+        base.Dispose(disposing);
+    }
 
     private static ValueTask<SslServerAuthenticationOptions> SelectAsync(
         SslStream stream, SslClientHelloInfo hello, object? state, CancellationToken cancellation)
@@ -243,8 +164,8 @@ public sealed class TlsTransport : Transport
     }
 
     /// <summary>Lets the certificate check find its connection.</summary>
-    private sealed class ClientStream(Stream inner, TlsTransport owner) : SslStream(inner, leaveInnerStreamOpen: true)
+    private sealed class ClientStream(Stream inner) : SslStream(inner, leaveInnerStreamOpen: true)
     {
-        public TlsTransport Owner => owner;
+        public TlsTransport Owner { get; set; } = null!;
     }
 }

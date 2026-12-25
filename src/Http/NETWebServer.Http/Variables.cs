@@ -27,6 +27,24 @@ public static class Variables
             System.Buffers.Binary.BinaryPrimitives.WriteUInt128BigEndian(address, e.Client.LimitKey);
             return Bytes(e.Client.IsIPv4 ? address[12..] : address[..8], ref w);
         },
+        ["realip_remote_addr"] = static (e, ref w) =>
+        {
+            e.Peer.AppendAddress(ref w);
+            return true;
+        },
+        ["realip_remote_port"] = static (e, ref w) => Number(e.Peer.Port, ref w),
+        ["proxy_protocol_addr"] = static (e, ref w) =>
+        {
+            e.Preface?.Source.AppendAddress(ref w);
+            return e.Preface is not null;
+        },
+        ["proxy_protocol_port"] = static (e, ref w) => e.Preface is not null && Number(e.Preface.Source.Port, ref w),
+        ["proxy_protocol_server_addr"] = static (e, ref w) =>
+        {
+            e.Preface?.Destination.AppendAddress(ref w);
+            return e.Preface is not null;
+        },
+        ["proxy_protocol_server_port"] = static (e, ref w) => e.Preface is not null && Number(e.Preface.Destination.Port, ref w),
         ["remote_port"] = static (e, ref w) => Number(e.Client.Port, ref w),
         ["server_addr"] = static (e, ref w) =>
         {

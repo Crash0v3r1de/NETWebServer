@@ -13,6 +13,16 @@ public sealed class HttpFailure(int status, string reason) : Exception(reason)
     public int Status { get; } = status;
 }
 
+/// <summary>One header line of a request.</summary>
+public readonly ref struct RequestHeader(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value, KnownHeader known)
+{
+    public ReadOnlySpan<byte> Name { get; } = name;
+
+    public ReadOnlySpan<byte> Value { get; } = value;
+
+    public KnownHeader Known { get; } = known;
+}
+
 /// <summary>
 /// One request and its response, whatever the HTTP version. Objects are reused for later requests,
 /// so nothing may keep a reference after the request ends.
@@ -94,7 +104,20 @@ public abstract class HttpExchange
     /// <summary>Bytes received for this request so far, head included.</summary>
     public abstract long RequestLength { get; }
 
-    public ClientAddress Client { get; protected set; }
+    /// <summary>
+    /// The client. Behind a trusted proxy it is the address that the proxy reported, otherwise the
+    /// same as <see cref="Peer"/>.
+    /// </summary>
+    public ClientAddress Client { get; private set; }
+
+    /// <summary>The other end of the connection.</summary>
+    public ClientAddress Peer { get; private set; }
+
+    /// <summary>Whether <c>set_real_ip_from</c> names the other end of the connection, so that its headers about the client can be believed.</summary>
+    public bool IsPeerTrusted { get; private set; }
+
+    /// <summary>What a trusted load balancer said when it opened the connection, or null.</summary>
+    public ProxyPreface? Preface { get; protected set; }
 
     public ClientAddress Local { get; protected set; }
 
@@ -130,6 +153,12 @@ public abstract class HttpExchange
 
     /// <summary>Whether the path was changed by a rewrite or an internal redirect.</summary>
     public bool IsInternal { get; private set; }
+
+    /// <summary>Whether <see cref="Path"/> is still the one that <see cref="Location"/> was chosen for.</summary>
+    public bool IsPathOfLocation { get; internal set; }
+
+    /// <summary>Whether the path as sent means the same as <see cref="Path"/> to every server, so that it can be passed on unchanged.</summary>
+    public bool IsRawPathExact => !IsInternal && (_pathIsRaw || PathNormalizer.IsOnlyEncoded(RawPath, Path));
 
     /// <summary>The named location that an internal redirect chose, until it is entered.</summary>
     public string? NamedLocation { get; internal set; }
@@ -182,6 +211,44 @@ public abstract class HttpExchange
     /// <summary>Reads part of the request body. Zero means the end.</summary>
     /// <exception cref="HttpFailure">The body is malformed, too large or did not arrive in time.</exception>
     public abstract ValueTask<int> ReadBodyAsync(Memory<byte> buffer);
+
+    /// <summary>The number of header lines, for going through all of them with <see cref="GetRequestHeader"/>.</summary>
+    public virtual int RequestHeaderCount => 0;
+
+    public virtual RequestHeader GetRequestHeader(int index) => throw new ArgumentOutOfRangeException(nameof(index));
+
+    /// <summary>Whether the client's Connection header names this header, so that it must not be passed on.</summary>
+    public virtual bool IsConnectionHeader(ReadOnlySpan<byte> name) => false;
+
+    /// <summary>Whether the client asks to change to the protocol in its Upgrade header.</summary>
+    public virtual bool WantsUpgrade => false;
+
+    /// <summary>
+    /// Whether the client has certainly gone away. It may be called from any thread, but only while
+    /// a handler is at work and is not reading or writing.
+    /// </summary>
+    public virtual bool IsClientGone => false;
+
+    /// <summary>
+    /// Sends the prepared head with status 101 and hands over the connection. It ends when the
+    /// handler returns.
+    /// </summary>
+    /// <exception cref="HttpFailure">The client is gone.</exception>
+    public virtual ValueTask<IClientTunnel> UpgradeAsync() => throw new HttpFailure(501, "the protocol cannot be changed on this connection");
+
+    /// <summary>Whether an error page replaced the method, so that the request's body does not belong to it any more.</summary>
+    public bool IsMethodReplaced { get; private set; }
+
+    /// <summary>What the proxy keeps about this request, until the request is logged.</summary>
+    public object? ProxyState { get; set; }
+
+    /// <summary>Marks the other end of the connection as a trusted proxy.</summary>
+    /// <param name="client">The client it reported, or null if it did not.</param>
+    internal void TrustPeer(ClientAddress? client)
+    {
+        IsPeerTrusted = true;
+        Client = client ?? Client;
+    }
 
     // --- Values and redirects ---
 
@@ -322,8 +389,15 @@ public abstract class HttpExchange
         }
     }
 
-    /// <summary>An error page is fetched with GET, whatever the request was.</summary>
-    internal void UseGet() => Method = Method == HttpMethod.Head ? HttpMethod.Head : HttpMethod.Get;
+    /// <summary>An error page, or what an application redirects to, is fetched with GET, whatever the request was.</summary>
+    public void UseGet()
+    {
+        if (Method is not (HttpMethod.Get or HttpMethod.Head))
+        {
+            Method = HttpMethod.Get;
+            IsMethodReplaced = true;
+        }
+    }
 
     private void EnsureStored(int free)
     {
@@ -353,6 +427,7 @@ public abstract class HttpExchange
         }
 
         IsInternal = true;
+        IsPathOfLocation = false;
     }
 
     // --- Response ---
@@ -619,8 +694,13 @@ public abstract class HttpExchange
     // --- For connection code ---
 
     /// <summary>Prepares the object for a new request.</summary>
-    protected void Begin()
+    /// <param name="peer">The other end of the connection.</param>
+    protected void Begin(ClientAddress peer = default)
     {
+        Peer = peer;
+        Client = peer;
+        IsPeerTrusted = false;
+        IsMethodReplaced = false;
         StartTimestamp = Stopwatch.GetTimestamp();
         Method = HttpMethod.Other;
         ConnectionRequests = 0;
@@ -661,6 +741,7 @@ public abstract class HttpExchange
         }
 
         _cleanups.Clear();
+        ProxyState = null;
         Encoder?.Dispose();
         Encoder = null;
     }

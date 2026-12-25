@@ -16,6 +16,13 @@ public ref struct ByteWriter(Span<byte> destination)
 
     public readonly ReadOnlySpan<byte> Written => _destination[..Length];
 
+    /// <summary>Takes back what was written after this length.</summary>
+    public void Rewind(int length)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)length, (uint)Length);
+        Length = length;
+    }
+
     public void Append(scoped ReadOnlySpan<byte> bytes)
     {
         Span<byte> free = _destination[Length..];

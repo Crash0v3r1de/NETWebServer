@@ -58,6 +58,36 @@ public static class PathNormalizer
     }
 
     /// <summary>
+    /// Whether decoding is the only difference between a path as sent and its normal form. Dot
+    /// segments and repeated slashes, encoded or not, are other differences.
+    /// </summary>
+    public static bool IsOnlyEncoded(ReadOnlySpan<byte> path, ReadOnlySpan<byte> normal)
+    {
+        int position = 0;
+        for (int i = 0; i < path.Length; i++, position++)
+        {
+            byte b = path[i];
+            if (b == '%')
+            {
+                if (i + 2 >= path.Length || !TryHex(path[i + 1], out int high) || !TryHex(path[i + 2], out int low))
+                {
+                    return false;
+                }
+
+                b = (byte)(high * 16 + low);
+                i += 2;
+            }
+
+            if (position >= normal.Length || normal[position] != b)
+            {
+                return false;
+            }
+        }
+
+        return position == normal.Length;
+    }
+
+    /// <summary>
     /// Writes the normal form. Returns false for a bad escape, NUL, a control character, or a path
     /// that climbs above the root.
     /// </summary>

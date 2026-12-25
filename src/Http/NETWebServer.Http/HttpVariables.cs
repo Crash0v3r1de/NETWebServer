@@ -9,6 +9,7 @@ namespace NETWebServer.Http;
 public sealed class HttpVariables : IConfigSettings
 {
     private readonly Dictionary<string, Entry> _entries = [];
+    private readonly List<(string Prefix, Func<string, VariableGetter> Create)> _families = [];
 
     /// <summary>How many variables a request must have room for.</summary>
     public int Count { get; private set; }
@@ -128,6 +129,14 @@ public sealed class HttpVariables : IConfigSettings
         return true;
     }
 
+    /// <summary>Adds every variable whose name starts with a prefix, such as <c>upstream_http_</c>.</summary>
+    /// <param name="prefix">The start of the names, in lower case.</param>
+    /// <param name="create">Makes the variable for the rest of the name. It is called only for names that are used.</param>
+    public void DefineFamily(string prefix, Func<string, VariableGetter> create) => _families.Add((prefix, create));
+
+    /// <summary>Whether the configuration uses a variable whose name starts like this. Known once all directives are read.</summary>
+    public bool UsesFamily(string prefix) => _entries.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal));
+
     /// <summary>Reads the name in a parameter such as <c>$name</c>. Reports an error and returns null if there is none.</summary>
     public static string? NameIn(DirectiveContext context, int arg)
     {
@@ -163,6 +172,13 @@ public sealed class HttpVariables : IConfigSettings
     {
         foreach ((string name, Entry entry) in _entries.Where(e => e.Value.Getter is null))
         {
+            (string? prefix, Func<string, VariableGetter>? create) = _families.Find(f => name.Length > f.Prefix.Length && name.StartsWith(f.Prefix, StringComparison.Ordinal));
+            if (create is not null)
+            {
+                entry.Getter = create(name[prefix!.Length..]);
+                continue;
+            }
+
             errors.Add(new ConfigProblem(entry.FirstUse, $"unknown variable \"${name}\""));
         }
     }

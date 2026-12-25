@@ -201,6 +201,12 @@ public sealed class Http1RequestParser
         }
     }
 
+    /// <summary>Whether the Connection header names this header, so that it is only for this connection.</summary>
+    /// <param name="buffer">The buffer that was parsed.</param>
+    /// <param name="name">The name of a header.</param>
+    public bool IsNamedByConnection(ReadOnlySpan<byte> buffer, ReadOnlySpan<byte> name) =>
+        ConnectionOptions.Contains(Headers, buffer, name);
+
     private ParseStatus Incomplete(ReadOnlySpan<byte> buffer, int maxHeadBytes)
     {
         if (!_haveRequestLine && buffer.Length > _lineStart)
@@ -328,23 +334,10 @@ public sealed class Http1RequestParser
 
     private bool ParseHeader(ReadOnlySpan<byte> buffer, ByteRange line)
     {
-        ReadOnlySpan<byte> text = line.In(buffer);
-        if (text[0] is (byte)' ' or (byte)'\t')
+        Http1Error error = HeaderLine.Parse(buffer, line, out HeaderField field);
+        if (error != Http1Error.None)
         {
-            return Refuse(Http1Error.HeaderLineFolding);
-        }
-
-        int colon = text.IndexOf((byte)':');
-        if (colon <= 0 || !HttpSyntax.IsToken(text[..colon]))
-        {
-            // Includes "Name : value". A space there has been used to hide headers from proxies.
-            return Refuse(Http1Error.InvalidHeaderName);
-        }
-
-        ReadOnlySpan<byte> raw = text[(colon + 1)..];
-        if (!HttpSyntax.IsFieldValue(raw))
-        {
-            return Refuse(Http1Error.InvalidHeaderValue);
+            return Refuse(error);
         }
 
         if (_headerCount == _headers.Length)
@@ -352,14 +345,9 @@ public sealed class Http1RequestParser
             return Refuse(Http1Error.TooManyHeaders);
         }
 
-        ReadOnlySpan<byte> leftTrimmed = raw.TrimStart(" \t"u8);
-        ReadOnlySpan<byte> value = leftTrimmed.TrimEnd(" \t"u8);
-        int valueStart = line.Start + colon + 1 + (raw.Length - leftTrimmed.Length);
-        KnownHeader known = KnownHeaders.Find(text[..colon]);
-        var field = new HeaderField(
-            new ByteRange(line.Start, (ushort)colon), new ByteRange((ushort)valueStart, (ushort)value.Length), known);
         _headers[_headerCount++] = field;
-        return known switch
+        ReadOnlySpan<byte> value = field.Value.In(buffer);
+        return field.Known switch
         {
             KnownHeader.Host => OnHost(value),
             KnownHeader.ContentLength => OnContentLength(value),
@@ -411,25 +399,12 @@ public sealed class Http1RequestParser
 
     private bool OnConnection(ReadOnlySpan<byte> value)
     {
-        foreach (Range part in value.Split((byte)','))
+        if (!ConnectionOptions.Read(value, ref _close, ref _keepAlive, out bool upgrade))
         {
-            ReadOnlySpan<byte> option = HttpSyntax.TrimWhitespace(value[part]);
-            if (option.IsEmpty)
-            {
-                // RFC 9110, 5.6.1 requires empty list elements to be ignored.
-                continue;
-            }
-
-            if (!HttpSyntax.IsToken(option))
-            {
-                return Refuse(Http1Error.InvalidConnectionHeader);
-            }
-
-            _close |= Ascii.EqualsIgnoreCase(option, "close"u8);
-            _keepAlive |= Ascii.EqualsIgnoreCase(option, "keep-alive"u8);
-            WantsUpgrade |= Ascii.EqualsIgnoreCase(option, "upgrade"u8);
+            return Refuse(Http1Error.InvalidConnectionHeader);
         }
 
+        WantsUpgrade |= upgrade;
         return true;
     }
 

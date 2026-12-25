@@ -5,6 +5,7 @@ using NETWebServer.Http.Compression;
 using NETWebServer.Http.Metrics;
 using NETWebServer.Http.Rewrite;
 using NETWebServer.Http.StaticFiles;
+using NETWebServer.Proxy;
 
 namespace NETWebServer.Server;
 
@@ -17,6 +18,7 @@ internal static class Features
         new AccessFeature(),
         new CompressionFeature(),
         new MetricsFeature(),
+        new ProxyFeature(),
 
         // Last, because it answers whatever no other feature has answered.
         new StaticFilesFeature(),

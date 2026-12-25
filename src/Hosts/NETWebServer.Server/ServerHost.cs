@@ -67,7 +67,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             }
         };
         _timers = new TimerWheel(onError: e => _log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a timer failed", e));
-        _services = new HttpServices(new BufferPool(_budget), _budget, _log);
+        _services = new HttpServices(new BufferPool(_budget), _budget, _log, _timers);
         _pipeline = new RequestPipeline(_log);
         _connections = new ConnectionTable(_budget, config.Main.Connections!.Value, maxPerClient: 0);
         _metrics = new ProcessMetrics(_connections, _services, _logs);
@@ -316,7 +316,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
 
         logs.Commit(_log);
         _budget.Limit = config.Main.MemoryBudget!.Value;
-        _connections.SetLimits(config.Main.Connections!.Value, http?.ConnectionsPerClient ?? 0);
+        _connections.SetLimits(config.Main.Connections!.Value, http?.ConnectionsPerClient ?? 0, http is null ? null : http.IsTrustedProxy);
         CheckOpenFiles(config);
         ChangeFronts(http?.Listeners ?? [], added);
         if (control is not null || config.ControlSocket.Length == 0)

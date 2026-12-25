@@ -23,6 +23,7 @@ public sealed class ConnectionTable
     private readonly MemoryBudget _budget;
     private volatile int _maxTotal;
     private volatile int _maxPerClient;
+    private volatile Func<ClientAddress, bool>? _isExempt;
     private readonly Shard[] _shards = [.. Enumerable.Range(0, 16).Select(_ => new Shard())];
     private readonly TaskCompletionSource _empty = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _count;
@@ -40,8 +41,12 @@ public sealed class ConnectionTable
     }
 
     /// <summary>Changes the limits. Open connections stay, even if there are more than allowed now.</summary>
-    public void SetLimits(int maxTotal, int maxPerClient)
+    /// <param name="maxTotal">Most connections at once.</param>
+    /// <param name="maxPerClient">Most connections from one client, or zero for no limit.</param>
+    /// <param name="isExempt">Tells which addresses are load balancers, which connect for many clients.</param>
+    public void SetLimits(int maxTotal, int maxPerClient, Func<ClientAddress, bool>? isExempt = null)
     {
+        _isExempt = isExempt;
         _maxTotal = maxTotal;
         _maxPerClient = maxPerClient == 0 ? int.MaxValue : maxPerClient;
     }
@@ -77,7 +82,8 @@ public sealed class ConnectionTable
         {
             refusal = Refusal.TotalLimit;
         }
-        else if (!ShardOf(client.LimitKey).TryAdd(client.LimitKey, _maxPerClient))
+        else if (!ShardOf(client.LimitKey).TryAdd(client.LimitKey, _maxPerClient)
+            && !(_isExempt?.Invoke(client) == true && ShardOf(client.LimitKey).TryAdd(client.LimitKey, int.MaxValue)))
         {
             refusal = Refusal.ClientLimit;
         }

@@ -33,6 +33,7 @@ public enum Http1Error
     InvalidChunkEnd,
     InvalidTrailer,
     TrailersTooLarge,
+    InvalidStatusLine,
 }
 
 public static class Http1Errors

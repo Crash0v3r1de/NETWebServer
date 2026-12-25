@@ -24,7 +24,7 @@ public sealed class EngineParts : IListenerEvents, IDisposable
         // No budget: the other subjects have none either, and the runner compares what is really used.
         var budget = new MemoryBudget(1L << 40);
         Connections = new ConnectionTable(budget, settings.ConnectionsMax, maxPerClient: 0);
-        Endpoint = new Http1Endpoint(Http, Pipeline, new HttpServices(new BufferPool(budget), budget, Log), _timers, "0");
+        Endpoint = new Http1Endpoint(Http, Pipeline, new HttpServices(new BufferPool(budget), budget, Log, _timers), _timers, "0");
     }
 
     public HttpListenerSettings Http { get; }

@@ -14,8 +14,8 @@ public readonly record struct IoResult(int Bytes, SocketError Error)
 public readonly record struct OpenResult(bool Ok, string? Problem);
 
 /// <summary>
-/// A byte stream to one client. One operation may be in progress at a time;
-/// <see cref="Close"/> and <see cref="Abort"/> may be called at any moment from any thread.
+/// A byte stream to one client, or to a server behind the proxy. One operation may be in progress at
+/// a time, or one in each direction after <see cref="AllowBothDirections"/>. <see cref="Close"/> and <see cref="Abort"/> may be called at any moment from any thread.
 /// </summary>
 public abstract class Transport : IDisposable
 {
@@ -33,6 +33,16 @@ public abstract class Transport : IDisposable
 
     /// <summary>May send less than everything; the caller continues with the rest.</summary>
     public abstract ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data);
+
+    /// <summary>From now on one receive and one send may be in progress together. Call it between operations.</summary>
+    public abstract void AllowBothDirections();
+
+    /// <summary>
+    /// Whether something can be read without waiting: data, the end or an error. It may be called
+    /// from any thread.
+    /// </summary>
+    /// <param name="ended">Whether it is certain that no more data will come.</param>
+    public abstract bool IsReadable(out bool ended);
 
     /// <summary>Tells the client that nothing more will be sent. Data can still be received.</summary>
     public abstract ValueTask ShutdownSendAsync();

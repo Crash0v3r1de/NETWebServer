@@ -55,6 +55,12 @@ internal sealed class ReplayTransport : Transport, IValueTaskSource<IoResult>, I
 
     public override ValueTask ShutdownSendAsync() => default;
 
+    public override void AllowBothDirections()
+    {
+    }
+
+    public override bool IsReadable(out bool ended) => ended = false;
+
     public override void Close()
     {
     }

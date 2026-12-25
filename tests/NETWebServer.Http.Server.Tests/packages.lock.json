@@ -169,7 +169,8 @@
           "NETWebServer.Logging": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
-          "NETWebServer.Protocols.Http1": "[0.1.0, )"
+          "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Protocols.Preface": "[0.1.0, )"
         }
       },
       "netwebserver.logging": {
@@ -204,6 +205,9 @@
         "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"
         }
+      },
+      "netwebserver.protocols.preface": {
+        "type": "Project"
       },
       "netwebserver.store": {
         "type": "Project",

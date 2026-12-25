@@ -18,7 +18,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     private readonly HttpConfig _config;
     private readonly MemoryLog _errorLog = new(keep: true);
 
-    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false)
+    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false, string listenOptions = "")
     {
         _accessLog = new MemoryLog(keepAccessLog);
         string path = Path.Combine(_directory, "test.conf");
@@ -28,7 +28,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 access_log access.log test;
                 keepalive_timeout 5s;
                 {{httpSettings}}
-                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
+                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
         IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [new TestFeature()]];
@@ -42,7 +42,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Buffers = new BufferPool(Budget);
         Connections = new ConnectionTable(Budget, 10_000, 0);
         var log = new ErrorLog(_logs.Open(_errorLog, LogOverflow.Wait, immediate: true), LogLevel.Info);
-        Services = new HttpServices(Buffers, Budget, log);
+        Services = new HttpServices(Buffers, Budget, log, _timers);
         config.Activate(Services);
         Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Services, _timers, "1.0");
         if (listen)
@@ -107,6 +107,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Directory.Delete(_directory, true);
         Assert.Equal(0, Connections.Count);
         Assert.Equal(0, Buffers.Rented);
+        Assert.Equal(0, Budget.UsedBy(MemoryUse.Connections));
         Assert.Equal(0, Budget.UsedBy(MemoryUse.Store));
         Assert.DoesNotContain("[crit]", ErrorLog, StringComparison.Ordinal);
     }

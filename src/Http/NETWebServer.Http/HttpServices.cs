@@ -6,7 +6,7 @@ using NETWebServer.Store;
 namespace NETWebServer.Http;
 
 /// <summary>The parts of the server that handlers may use while they handle a request.</summary>
-public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, ErrorLog Log)
+public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, ErrorLog Log, TimerWheel Timers)
 {
     /// <summary>The counters of request limits. They outlive a configuration.</summary>
     public ZoneRegistry Zones { get; } = new(Budget);
@@ -25,6 +25,12 @@ public interface IServerResource : IDisposable
 {
     /// <exception cref="ResourceException">The configuration cannot be used.</exception>
     void Activate(HttpServices services);
+}
+
+/// <summary>Something attached with <see cref="HandlerSet.Attach"/> that has numbers for monitoring.</summary>
+public interface IMetricsSource
+{
+    void WriteMetrics(MetricsText text);
 }
 
 /// <summary>A configuration is valid but cannot run here, for example because memory is short.</summary>

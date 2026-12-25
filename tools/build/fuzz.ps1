@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'http1-head', 'http1-chunked', 'config')][string]$Target = 'all',
+    [ValidateSet('all', 'http1-head', 'http1-chunked', 'http1-response', 'dns', 'preface', 'config')][string]$Target = 'all',
     [double]$Minutes = 10,
     [int]$Seed = (Get-Random)
 )
@@ -24,7 +24,7 @@ try {
     dotnet "$tool\NETWebServer.Fuzz.dll" --instrument $program
     if ($LASTEXITCODE -ne 0) { throw 'instrumenting failed' }
 
-    $targets = if ($Target -eq 'all') { 'http1-head', 'http1-chunked', 'config' } else { , $Target }
+    $targets = if ($Target -eq 'all') { 'http1-head', 'http1-chunked', 'http1-response', 'dns', 'preface', 'config' } else { , $Target }
     $runs = foreach ($name in $targets) {
         $output = "$root\artifacts\windows\fuzz\$name"
         New-Item -ItemType Directory -Force $output | Out-Null

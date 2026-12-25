@@ -1,0 +1,98 @@
+using NETWebServer.Configuration;
+using NETWebServer.Http;
+using NETWebServer.Http.Rewrite;
+using NETWebServer.Http.Server.Tests;
+
+namespace NETWebServer.Proxy.Tests;
+
+public sealed class ConfigTests : ProxyTest
+{
+    private static (IReadOnlyList<ConfigProblem> Errors, IReadOnlyList<ConfigProblem> Warnings) Load(string http)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, $"http {{ {http} }}");
+            IHttpFeature[] features = [new RewriteFeature(), new ProxyFeature()];
+            ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
+            var errors = new List<ConfigProblem>(result.Errors);
+            HttpConfig.Build(result, features, _ => null, errors)?.Dispose();
+            return (errors, result.Warnings);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("proxy_pass ftp://x;", "is not an address")]
+    [InlineData("proxy_pass http://;", "is not an address")]
+    [InlineData("proxy_pass http://a:99999;", "is not an address")]
+    [InlineData("proxy_pass http://user@host/;", "is not an address")]
+    [InlineData("proxy_pass http://a?x;", "must start with \"/\"")]
+    [InlineData("proxy_pass http://empty;", "has no servers")]
+    [InlineData("proxy_pass http://a; proxy_set_header Content-Length 5;", "writes \"Content-Length\" itself")]
+    [InlineData("proxy_pass http://a; proxy_set_header Transfer-Encoding chunked;", "writes \"Transfer-Encoding\" itself")]
+    [InlineData("proxy_pass http://a; proxy_set_header \"A B\" x;", "invalid header name")]
+    [InlineData("proxy_pass http://a; proxy_set_header A \"x\\r\\nB: y\";", "not allowed in a header")]
+    [InlineData("proxy_pass http://a; proxy_http_version 1.0;", "can only be \"1.1\"")]
+    [InlineData("proxy_pass http://a; proxy_next_upstream off error;", "cannot be used together")]
+    [InlineData("proxy_pass http://a; proxy_next_upstream sometimes;", "unknown condition")]
+    [InlineData("proxy_pass http://a; proxy_read_timeout 0;", "more than zero")]
+    [InlineData("proxy_pass http://a; proxy_ssl_server_name off;", "always on")]
+    [InlineData("proxy_pass https://a; proxy_ssl_trusted_certificate missing.pem;", "missing.pem")]
+    [InlineData("proxy_pass http://a; proxy_set_header X $nothing;", "unknown variable")]
+    [InlineData("proxy_pass http://a; resolver dns.example;", "is not the address of a DNS server")]
+    public void Reports_errors(string location, string expected)
+    {
+        string upstream = location.Contains("empty", StringComparison.Ordinal) ? "upstream empty { }" : "";
+        Assert.Contains(expected, Assert.Single(Load($"{upstream} server {{ location / {{ {location} }} }}").Errors).ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("location ~ x { proxy_pass http://a/b; }", "cannot have a path")]
+    [InlineData("location @x { proxy_pass http://a/b; }", "cannot have a path")]
+    [InlineData("proxy_pass http://a;", "not allowed in \"server\"")]
+    public void Reports_errors_in_servers(string server, string expected) =>
+        Assert.Contains(expected, Assert.Single(Load($"server {{ {server} }}").Errors).ToString(), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("upstream a { server b wight=2; }", "invalid parameter")]
+    [InlineData("upstream a { server b/x; }", "is not the address of a server")]
+    [InlineData("upstream a { server b backup; }", "only backup servers")]
+    [InlineData("upstream a { server b; } upstream A { server c; }", "exists already")]
+    [InlineData("upstream a:80 { server b; }", "cannot be the name")]
+    [InlineData("upstream a { server b; least_conn; }", "unknown or unsupported directive")]
+    [InlineData("upstream a { server b; queue 5 timeout=x; }", "invalid parameter")]
+    public void Reports_errors_in_groups(string http, string expected) =>
+        Assert.Contains(expected, Assert.Single(Load(http).Errors).ToString(), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("proxy_pass http://$http_host;", "lets clients choose")]
+    [InlineData("proxy_pass http://${arg_to}.example;", "lets clients choose")]
+    [InlineData("proxy_pass https://a; proxy_ssl_verify off;", "anyone between the servers")]
+    [InlineData("proxy_pass http://a; proxy_pass_header Server;", "is not passed on")]
+    public void Warns(string location, string expected)
+    {
+        (IReadOnlyList<ConfigProblem> errors, IReadOnlyList<ConfigProblem> warnings) = Load($"server {{ location / {{ {location} }} }}");
+        Assert.Empty(errors);
+        Assert.Contains(expected, Assert.Single(warnings).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Inherits_as_nginx_does()
+    {
+        await using var backend = new Backend();
+        await using TestServer server = Start(
+            $"proxy_set_header X-Server 1; location / {{ proxy_pass http://{backend.Address}; }} location /own {{ proxy_set_header X-Own 1; proxy_pass http://{backend.Address}; location /own/deep {{ return 200 deep; }} }}",
+            "proxy_set_header X-Http 1; upstream late { server 127.0.0.1:1; }");
+        await server.ExchangeAsync(Get);
+        Assert.Equal("1", backend.Last.Header("X-Server"));
+        Assert.Null(backend.Last.Header("X-Http"));
+        await server.ExchangeAsync(Request("/own"));
+        Assert.Equal("1", backend.Last.Header("X-Own"));
+        Assert.Null(backend.Last.Header("X-Server"));
+        Assert.Equal("deep", Body(await server.ExchangeAsync(Request("/own/deep"))));
+    }
+}

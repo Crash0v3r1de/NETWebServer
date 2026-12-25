@@ -11,10 +11,16 @@ public sealed class SocketTransport : Transport
 
     // HTTP/1.1 sends and receives in turns, so one operation object is enough and saves memory.
     private readonly Operation _operation = new();
+    private Operation? _sending;
 
     public SocketTransport(Socket socket)
     {
         _socket = socket;
+        if (socket.AddressFamily == AddressFamily.Unix)
+        {
+            return;
+        }
+
         try
         {
             socket.NoDelay = true;
@@ -27,11 +33,29 @@ public sealed class SocketTransport : Transport
         }
     }
 
-    public override ValueTask<IoResult> WaitForDataAsync() => _operation.ReceiveAsync(_socket, Memory<byte>.Empty);
+    public override ValueTask<IoResult> WaitForDataAsync() => _operation.WaitAsync(_socket);
 
     public override ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer) => _operation.ReceiveAsync(_socket, buffer);
 
-    public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => _operation.SendAsync(_socket, data);
+    public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => (_sending ?? _operation).SendAsync(_socket, data);
+
+    public override void AllowBothDirections() => _sending ??= new Operation();
+
+    public override bool IsReadable(out bool ended)
+    {
+        ended = false;
+        try
+        {
+            bool readable = _socket.Poll(0, SelectMode.SelectRead);
+            ended = readable && _socket.Available == 0;
+            return readable;
+        }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException)
+        {
+            ended = true;
+            return true;
+        }
+    }
 
     public override ValueTask ShutdownSendAsync()
     {
@@ -72,6 +96,7 @@ public sealed class SocketTransport : Transport
         {
             _socket.Dispose();
             _operation.Dispose();
+            _sending?.Dispose();
         }
     }
 
@@ -79,6 +104,38 @@ public sealed class SocketTransport : Transport
     private sealed class Operation() : SocketAsyncEventArgs(true), IValueTaskSource<IoResult>
     {
         private ManualResetValueTaskSourceCore<IoResult> _source;
+
+        // Set while waiting for data, on systems where a wait can end too early.
+        private Socket? _waiting;
+
+        /// <summary>
+        /// Waits with an empty receive. On Linux and macOS such a receive can end because of data
+        /// that was read long ago, so it starts again until there is something to read. Otherwise
+        /// the caller would take a buffer and stop its idle timeout for nothing.
+        /// </summary>
+        public ValueTask<IoResult> WaitAsync(Socket socket)
+        {
+            _source.Reset();
+            SetBuffer(Memory<byte>.Empty);
+            _waiting = OperatingSystem.IsWindows() ? null : socket;
+            try
+            {
+                while (!socket.ReceiveAsync(this))
+                {
+                    if (!EndedTooEarly())
+                    {
+                        return new ValueTask<IoResult>(Finish());
+                    }
+                }
+
+                return new ValueTask<IoResult>(this, _source.Version);
+            }
+            catch (ObjectDisposedException)
+            {
+                _waiting = null;
+                return new ValueTask<IoResult>(new IoResult(0, SocketError.OperationAborted));
+            }
+        }
 
         public ValueTask<IoResult> ReceiveAsync(Socket socket, Memory<byte> buffer)
         {
@@ -100,7 +157,40 @@ public sealed class SocketTransport : Transport
         public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
             _source.OnCompleted(continuation, state, token, flags);
 
-        protected override void OnCompleted(SocketAsyncEventArgs e) => _source.SetResult(Finish());
+        protected override void OnCompleted(SocketAsyncEventArgs e)
+        {
+            try
+            {
+                while (EndedTooEarly())
+                {
+                    if (_waiting!.ReceiveAsync(this))
+                    {
+                        return;
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+                _waiting = null;
+                _source.SetResult(new IoResult(0, SocketError.OperationAborted));
+                return;
+            }
+
+            _source.SetResult(Finish());
+        }
+
+        private bool EndedTooEarly()
+        {
+            try
+            {
+                return _waiting is not null && SocketError == SocketError.Success && !_waiting.Poll(0, SelectMode.SelectRead);
+            }
+            catch (SocketException)
+            {
+                // The next receive reports it.
+                return false;
+            }
+        }
 
         private ValueTask<IoResult> Start(Socket socket, bool receive)
         {
@@ -120,6 +210,7 @@ public sealed class SocketTransport : Transport
         private IoResult Finish()
         {
             var result = new IoResult(BytesTransferred, SocketError);
+            _waiting = null;
 
             // Do not keep a pooled buffer reachable from an idle connection.
             SetBuffer(Memory<byte>.Empty);

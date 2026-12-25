@@ -49,7 +49,7 @@ public class LogValidityTests
         public LeasedExchange(BufferLease lease)
         {
             _lease = lease;
-            Client = ClientAddress.From(new IPEndPoint(IPAddress.Parse("10.0.0.1"), 5));
+            Begin(ClientAddress.From(new IPEndPoint(IPAddress.Parse("10.0.0.1"), 5)));
             Status = 408;
         }
 

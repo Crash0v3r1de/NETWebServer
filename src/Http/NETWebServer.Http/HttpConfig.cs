@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using NETWebServer.Configuration;
+using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Http;
@@ -36,6 +37,9 @@ public sealed class LocationSettings
     /// <summary>The settings that a feature attached to this location, or null.</summary>
     public T? Find<T>()
         where T : class => Array.Find(_attached, a => a is T) as T;
+
+    /// <summary>Whether an <c>error_page</c> takes care of a status.</summary>
+    public bool HasErrorPage(int status) => Array.Exists(ErrorPages, p => p.Status == status);
 
     /// <summary>The path or name after the modifier. Empty for the server itself.</summary>
     public byte[] Path { get; }
@@ -215,8 +219,10 @@ public sealed class HttpListenerSettings
 {
     private readonly HostNames<ServerSettings> _byName;
 
-    internal HttpListenerSettings(IPEndPoint address, int backlog, bool isSsl, ServerSettings defaultServer, HostNames<ServerSettings> byName)
+    internal HttpListenerSettings(
+        IPEndPoint address, int backlog, bool isSsl, IReadOnlyList<AddressRange>? loadBalancers, ServerSettings defaultServer, HostNames<ServerSettings> byName)
     {
+        LoadBalancers = loadBalancers;
         Address = address;
         Backlog = backlog;
         IsSsl = isSsl;
@@ -230,6 +236,12 @@ public sealed class HttpListenerSettings
 
     /// <summary>Whether clients must use TLS.</summary>
     public bool IsSsl { get; }
+
+    /// <summary>
+    /// Who may connect, when every connection must start with a header of the PROXY protocol.
+    /// Null if connections come without one.
+    /// </summary>
+    public IReadOnlyList<AddressRange>? LoadBalancers { get; }
 
     /// <summary>Used for unknown hosts, and for everything that happens before the host is known.</summary>
     public ServerSettings DefaultServer { get; }
@@ -250,8 +262,11 @@ public sealed class HttpConfig : IDisposable
 
     private readonly IDisposable[] _resources;
 
-    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient, IDisposable[] resources)
+    private readonly AddressRange[] _trustedProxies;
+
+    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient, AddressRange[] trustedProxies, IDisposable[] resources)
     {
+        _trustedProxies = trustedProxies;
         _resources = resources;
         Listeners = listeners;
         ConnectionsPerClient = connectionsPerClient;
@@ -264,6 +279,18 @@ public sealed class HttpConfig : IDisposable
     /// <summary>The certificates in use, for monitoring when they end.</summary>
     public IEnumerable<(string Subject, DateTime NotAfter)> Certificates =>
         _resources.OfType<TlsServer>().Where(s => s.NotAfter is not null).Select(s => (s.Subject, s.NotAfter!.Value));
+
+    /// <summary>Whether an address is a load balancer, which connects for many clients.</summary>
+    public bool IsTrustedProxy(ClientAddress address) => RealIpSettings.Contains(_trustedProxies, address);
+
+    /// <summary>Adds the numbers of features that have their own.</summary>
+    public void WriteMetrics(MetricsText text)
+    {
+        foreach (IMetricsSource source in _resources.OfType<IMetricsSource>())
+        {
+            source.WriteMetrics(text);
+        }
+    }
 
     /// <summary>Gets what the locations need to serve requests. Dispose the configuration also if this fails.</summary>
     /// <exception cref="ResourceException">Something is not available.</exception>
@@ -312,6 +339,7 @@ public sealed class HttpConfig : IDisposable
         http.Get<HttpCoreSettings>().UseDefaultAccessLog(config.Document.ResolvePath(Path.Combine("logs", "access.log")));
         config.Root.Inherit<HttpCoreSettings>();
         config.Root.Inherit<TlsSettings>();
+        config.Root.Inherit<RealIpSettings>();
         foreach (IHttpFeature feature in features)
         {
             feature.UseDocument(config.Document, config.Root);
@@ -331,7 +359,7 @@ public sealed class HttpConfig : IDisposable
             return null;
         }
 
-        var servers = new List<(ServerSettings Settings, HttpCoreSettings Core)>();
+        var servers = new List<BuiltServer>();
         try
         {
             BuildServers(http, features, openLog, variables.Count, servers, errors);
@@ -348,7 +376,8 @@ public sealed class HttpConfig : IDisposable
             .. servers.SelectMany(s => s.Settings.AllLocations).SelectMany(l => l.Attached).OfType<IDisposable>().Distinct(),
             .. servers.Select(s => s.Settings.Tls).OfType<TlsServer>(),
         ];
-        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, resources);
+        AddressRange[] trusted = [.. servers.SelectMany(s => s.RealIp.Trusted).Distinct()];
+        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, trusted, resources);
     }
 
     private static void BuildServers(
@@ -356,7 +385,7 @@ public sealed class HttpConfig : IDisposable
         IReadOnlyList<IHttpFeature> features,
         Func<AccessLogSpec, AccessLog?> openLog,
         int variables,
-        List<(ServerSettings Settings, HttpCoreSettings Core)> servers,
+        List<BuiltServer> servers,
         List<ConfigProblem> errors)
     {
         foreach (ConfigScope scope in http.Children.Where(c => c.Context == "server"))
@@ -370,6 +399,12 @@ public sealed class HttpConfig : IDisposable
                 .DistinctBy(l => l.Get<HttpCoreSettings>().LocationPath)
                 .ToDictionary(l => l.Get<HttpCoreSettings>().LocationPath, Build);
             var handlers = new HandlerSet();
+            RealIpSettings realIp = scope.Get<RealIpSettings>();
+            if (realIp.Trusted.Count > 0)
+            {
+                handlers.Add(Phase.PostRead, new RealIpHandler(realIp));
+            }
+
             foreach (IHttpFeature feature in features)
             {
                 feature.AddServerHandlers(scope, handlers);
@@ -382,7 +417,7 @@ public sealed class HttpConfig : IDisposable
             }
 
             TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, errors) : null;
-            servers.Add((new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls), core));
+            servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls), core, realIp));
         }
     }
 
@@ -458,12 +493,13 @@ public sealed class HttpConfig : IDisposable
         }
     }
 
-    private static List<HttpListenerSettings> BuildListeners(
-        List<(ServerSettings Settings, HttpCoreSettings Core)> servers, List<ConfigProblem> errors)
+    private sealed record BuiltServer(ServerSettings Settings, HttpCoreSettings Core, RealIpSettings RealIp);
+
+    private static List<HttpListenerSettings> BuildListeners(List<BuiltServer> servers, List<ConfigProblem> errors)
     {
         var listeners = new List<HttpListenerSettings>();
         var byAddress = servers
-            .SelectMany(s => s.Core.Listens.Select(l => (Listen: l, s.Settings, s.Core)))
+            .SelectMany(s => s.Core.Listens.Select(l => (Listen: l, s.Settings, s.Core, s.RealIp)))
             .GroupBy(x => x.Listen.Address)
             .ToList();
         foreach (var group in byAddress)
@@ -484,6 +520,12 @@ public sealed class HttpConfig : IDisposable
                 errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key} must use \"ssl\", or none"));
             }
 
+            bool proxyProtocol = group.First().Listen.ProxyProtocol;
+            foreach (var different in group.Where(x => x.Listen.ProxyProtocol != proxyProtocol).Take(1))
+            {
+                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key} must use \"proxy_protocol\", or none"));
+            }
+
             var byName = new HostNames<ServerSettings>();
             foreach (var entry in group)
             {
@@ -496,9 +538,15 @@ public sealed class HttpConfig : IDisposable
                 }
             }
 
-            ServerSettings defaultServer = group.FirstOrDefault(x => x.Listen.IsDefault).Settings ?? group.First().Settings;
+            var first = group.Where(x => x.Listen.IsDefault).Append(group.First()).First();
+            if (proxyProtocol && first.RealIp.Trusted.Count == 0)
+            {
+                errors.Add(new ConfigProblem(
+                    first.Listen.Location, "\"proxy_protocol\" needs \"set_real_ip_from\" with the addresses of the load balancers; any other client could claim to be somebody else"));
+            }
+
             int backlog = group.Select(x => x.Listen.Backlog).Max() ?? DefaultBacklog;
-            listeners.Add(new HttpListenerSettings(group.Key, backlog, ssl, defaultServer, byName));
+            listeners.Add(new HttpListenerSettings(group.Key, backlog, ssl, proxyProtocol ? first.RealIp.Trusted : null, first.Settings, byName));
         }
 
         foreach (var wildcard in byAddress.Where(g => g.Key.Port != 0 && (g.Key.Address.Equals(IPAddress.Any) || g.Key.Address.Equals(IPAddress.IPv6Any))))

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
+  </ItemGroup>
+</Project>

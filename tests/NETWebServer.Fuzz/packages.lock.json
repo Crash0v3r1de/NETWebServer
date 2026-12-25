@@ -31,11 +31,17 @@
       "netwebserver.core": {
         "type": "Project"
       },
+      "netwebserver.protocols.dns": {
+        "type": "Project"
+      },
       "netwebserver.protocols.http1": {
         "type": "Project",
         "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"
         }
+      },
+      "netwebserver.protocols.preface": {
+        "type": "Project"
       }
     }
   }
