@@ -53,11 +53,11 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         _budget = new MemoryBudget(config.Main.MemoryBudget!.Value);
         _pump = new LogPump(_budget);
         _logs = new ServerLogs(_pump);
-        _log = new ErrorLog(null, config.Main.ErrorLogLevel, fallback: Console.Error.Write);
+        _log = new ErrorLog(null, config.ErrorLogs.Max(l => l.Level), fallback: Console.Error.Write);
         _pump.OnWriteFailed = (failed, e) =>
         {
             // The failing log cannot report its own failure.
-            if (failed != _running?.Logs.ErrorChannel)
+            if (_running is null || _running.Logs.ErrorChannels.Any(c => c.Channel != failed))
             {
                 _log.Write(LogLevel.Error, LogEvent.LogWriteFailed, $"problem with \"{failed.Name}\"", e);
             }
@@ -493,7 +493,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         long drops = _logs.Dropped;
         if (drops > _reportedDrops)
         {
-            _log.Write(LogLevel.Error, LogEvent.LogEntriesDropped, $"{drops - _reportedDrops} log entries were dropped because the log buffers were full; the disk may be too slow or full");
+            _log.Write(LogLevel.Error, LogEvent.LogEntriesDropped, $"{drops - _reportedDrops} log entries were dropped because the log buffers were full; the disk may be too slow or full, or a syslog server does not answer");
             _reportedDrops = drops;
         }
 

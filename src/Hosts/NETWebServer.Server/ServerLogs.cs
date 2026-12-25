@@ -6,8 +6,6 @@ namespace NETWebServer.Server;
 /// <summary>The open log files. A file that both the old and the new configuration use stays open during a reload.</summary>
 internal sealed class ServerLogs(LogPump pump)
 {
-    private const string ConsoleName = "\0stderr";
-
     private readonly Lock _lock = new();
     private readonly Dictionary<string, (LogChannel Channel, int Users)> _open = new(LogFiles.Comparer);
     private long _droppedInClosed;
@@ -33,7 +31,7 @@ internal sealed class ServerLogs(LogPump pump)
     {
         // The file must exist before its identity can be known, so it is always opened first.
         LogOutput output = open();
-        string identity = name == ConsoleName ? name : LogFiles.Identity(name);
+        string identity = LogFiles.Identity(name);
         lock (_lock)
         {
             if (_open.TryGetValue(identity, out (LogChannel Channel, int Users) found))
@@ -81,17 +79,31 @@ internal sealed class ServerLogs(LogPump pump)
         {
             _owner = owner;
             _config = config;
-            ErrorChannel = config.Main.LogToConsole
-                ? Add(ConsoleName, () => new ConsoleLogOutput(), LogOverflow.Drop, stripes: 1, immediate: true)
-                : Add(config.ErrorLogPath, () => OpenFile(config.ErrorLogPath), LogOverflow.Drop, stripes: 1, immediate: true);
+            var errorChannels = new List<(LogChannel, LogLevel)>();
+            try
+            {
+                foreach ((string target, LogLevel level) in config.ErrorLogs)
+                {
+                    // Entries of both kinds can go to one syslog server, but in different forms.
+                    string name = SyslogAddress.IsOne(target) ? target + "\0error" : target;
+                    errorChannels.Add((Add(name, () => OpenOutput(target, isErrorLog: true), LogOverflow.Drop, stripes: 1, immediate: true), level));
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+
+            ErrorChannels = errorChannels;
         }
 
-        public LogChannel ErrorChannel { get; }
+        public IReadOnlyList<(LogChannel Channel, LogLevel Level)> ErrorChannels { get; }
 
         public AccessLog OpenAccessLog(AccessLogSpec spec)
         {
             int stripes = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
-            return new AccessLog(spec.Format, Add(spec.Path, () => OpenFile(spec.Path), spec.Overflow, stripes, immediate: false), spec.Condition);
+            return new AccessLog(spec.Format, Add(spec.Path, () => OpenOutput(spec.Path, isErrorLog: false), spec.Overflow, stripes, immediate: false), spec.Condition);
         }
 
         /// <summary>Applies the settings of files that were open already. Call it when the configuration takes effect.</summary>
@@ -102,7 +114,7 @@ internal sealed class ServerLogs(LogPump pump)
                 channel.Change(overflow, _config.Main.LogRotation);
             }
 
-            log.Redirect(ErrorChannel, _config.Main.ErrorLogLevel);
+            log.Redirect(ErrorChannels);
         }
 
         /// <summary>Closes the files that no other configuration uses.</summary>
@@ -137,8 +149,18 @@ internal sealed class ServerLogs(LogPump pump)
             return channel;
         }
 
-        private FileLogOutput OpenFile(string path)
+        private LogOutput OpenOutput(string path, bool isErrorLog)
         {
+            if (path == MainSettings.Console)
+            {
+                return new ConsoleLogOutput();
+            }
+
+            if (SyslogAddress.IsOne(path))
+            {
+                return new SyslogLogOutput(SyslogAddress.Parse(path, out _)!, isErrorLog);
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             return new FileLogOutput(path, _config.Main.LogRotation);
         }

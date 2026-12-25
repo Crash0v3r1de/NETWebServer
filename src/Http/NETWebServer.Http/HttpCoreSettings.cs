@@ -20,7 +20,7 @@ public enum ServerTokens
     On,
 }
 
-/// <summary>An <c>access_log</c> before its file is opened.</summary>
+/// <summary>An <c>access_log</c> before its file is opened. The path can be a <see cref="SyslogAddress"/>.</summary>
 public sealed record AccessLogSpec(string Path, LogFormat Format, LogOverflow Overflow, ValueTemplate? Condition = null);
 
 /// <summary>One <c>listen</c> directive.</summary>
@@ -528,6 +528,17 @@ public sealed class HttpCoreSettings : IConfigSettings
             return;
         }
 
-        (settings._accessLogs ??= []).Add(new AccessLogSpec(c.Document.ResolvePath(c.Arg(0)), format, overflow, condition));
+        string target = c.Arg(0);
+        if (!SyslogAddress.IsOne(target))
+        {
+            target = c.Document.ResolvePath(target);
+        }
+        else if (SyslogAddress.Parse(target, out string? problem) is null)
+        {
+            c.Error(0, problem!);
+            return;
+        }
+
+        (settings._accessLogs ??= []).Add(new AccessLogSpec(target, format, overflow, condition));
     }
 }

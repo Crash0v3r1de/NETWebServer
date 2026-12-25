@@ -20,15 +20,16 @@ public sealed class ErrorLog
 
     public ErrorLog(LogChannel? channel, LogLevel level, TimeProvider? time = null, Action<string>? fallback = null)
     {
-        _target = new Target(channel, level);
+        _target = new Target(channel is null ? [] : [(channel, level)], level);
         _time = time ?? TimeProvider.System;
         _fallback = fallback;
     }
 
     public bool IsEnabled(LogLevel level) => level <= _target.Level;
 
-    /// <summary>Switches to another log, for example after a reload.</summary>
-    public void Redirect(LogChannel channel, LogLevel level) => _target = new Target(channel, level);
+    /// <summary>Switches to other logs, for example after a reload. Each gets what is at least as serious as its level.</summary>
+    public void Redirect(IReadOnlyList<(LogChannel Channel, LogLevel Level)> channels) =>
+        _target = new Target([.. channels], channels.Max(c => c.Level));
 
     public void Write(LogLevel level, LogEvent id, string message)
     {
@@ -127,8 +128,13 @@ public sealed class ErrorLog
             AppendPrintable(ref writer, message);
             int length = writer.Length;
             buffer[length++] = (byte)'\n';
-            LogChannel? channel = _target.Channel;
-            if ((channel is null || !channel.Write(buffer.AsSpan(0, length))) && level <= LogLevel.Error)
+            bool isWritten = false;
+            foreach ((LogChannel channel, LogLevel most) in _target.Channels)
+            {
+                isWritten |= level <= most && channel.Write(buffer.AsSpan(0, length));
+            }
+
+            if (!isWritten && level <= LogLevel.Error)
             {
                 _fallback?.Invoke(Encoding.UTF8.GetString(buffer, 0, length));
             }
@@ -167,7 +173,7 @@ public sealed class ErrorLog
     private static bool IsUnsafe(char c) =>
         char.IsControl(c) || c is '\u2028' or '\u2029' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
-    private sealed record Target(LogChannel? Channel, LogLevel Level);
+    private sealed record Target((LogChannel Channel, LogLevel Level)[] Channels, LogLevel Level);
 
     private sealed class Repeat
     {

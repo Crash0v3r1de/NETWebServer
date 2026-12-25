@@ -71,6 +71,33 @@ public class ControlTests
     }
 
     [Fact]
+    public async Task Logs_can_go_to_a_syslog_server()
+    {
+        using var syslog = new UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        string address = $"syslog:server={syslog.Client.LocalEndPoint},tag=web";
+        using var server = new RunningServer($$"""
+            error_log {{address}} notice;
+            http { access_log {{address}},facility=local0; access_log {{address}}; server { listen 127.0.0.1:0; return 200 "one"; } }
+            """);
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", server.Port(0));
+        await AskAsync(client);
+        Assert.Equal((0, "", ""), server.Signal("reload"));
+        var seen = new List<string>();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        while (!(seen.Exists(s => s.StartsWith("<134>", StringComparison.Ordinal)) && seen.Exists(s => s.StartsWith("<190>", StringComparison.Ordinal))
+            && seen.Exists(s => s.Contains("E1005", StringComparison.Ordinal))))
+        {
+            seen.Add(Encoding.UTF8.GetString((await syslog.ReceiveAsync(limit.Token)).Buffer));
+        }
+
+        Assert.Contains(seen, s => s.StartsWith("<189>", StringComparison.Ordinal) && s.Contains(" web: ", StringComparison.Ordinal) && s.Contains("[notice]", StringComparison.Ordinal));
+        Assert.All(seen, s => Assert.DoesNotContain('\n', s));
+        Assert.Equal(0, server.Signal("quit").ExitCode);
+        server.AssertEnds();
+    }
+
+    [Fact]
     public async Task A_bad_configuration_changes_nothing_and_is_explained()
     {
         using var server = new RunningServer(Answering("one"));

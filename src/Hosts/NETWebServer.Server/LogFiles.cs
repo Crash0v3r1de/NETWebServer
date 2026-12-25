@@ -1,3 +1,5 @@
+using NETWebServer.Logging;
+
 namespace NETWebServer.Server;
 
 /// <summary>Finds out whether two paths in the configuration mean the same file.</summary>
@@ -8,8 +10,8 @@ internal static class LogFiles
     public static StringComparer Comparer { get; } =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    /// <summary>The path with every symbolic link resolved. Call it when the file exists.</summary>
-    public static string Identity(string path) => Resolve(Path.GetFullPath(path), 0);
+    /// <summary>The path with every symbolic link resolved. Call it when the file exists. Other targets have only one name.</summary>
+    public static string Identity(string path) => path == MainSettings.Console || SyslogAddress.IsOne(path) ? path : Resolve(Path.GetFullPath(path), 0);
 
     private static string Resolve(string path, int links)
     {

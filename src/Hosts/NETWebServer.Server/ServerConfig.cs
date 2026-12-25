@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using NETWebServer.Configuration;
 using NETWebServer.Http;
+using NETWebServer.Logging;
 using NETWebServer.Platform;
 
 namespace NETWebServer.Server;
@@ -14,7 +15,7 @@ internal sealed class ServerConfig
         Result = result;
         result.Root.Inherit<MainSettings>();
         Main = result.Root.Get<MainSettings>();
-        ErrorLogPath = Main.ErrorLogPath ?? result.Document.ResolvePath(Path.Combine("logs", "error.log"));
+        ErrorLogs = Main.ErrorLogs.Count > 0 ? Main.ErrorLogs : [(result.Document.ResolvePath(Path.Combine("logs", "error.log")), LogLevel.Error)];
         AuditLogPath = Main.AuditLogPath ?? result.Document.ResolvePath(Path.Combine("logs", "audit.log"));
         ControlSocket = Main.ControlSocket ?? MainSettings.DefaultControlSocket(result.Document);
         Fingerprint = FingerprintOf(result.Document);
@@ -24,7 +25,7 @@ internal sealed class ServerConfig
 
     public MainSettings Main { get; }
 
-    public string ErrorLogPath { get; }
+    public IReadOnlyList<(string Target, LogLevel Level)> ErrorLogs { get; }
 
     /// <summary>Empty when there is none.</summary>
     public string AuditLogPath { get; }

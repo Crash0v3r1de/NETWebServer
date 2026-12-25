@@ -12,7 +12,7 @@ internal sealed class MainSettings : IConfigSettings
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
-        new("error_log", [ConfigBinder.Main], 1, 2, SetErrorLog),
+        new("error_log", [ConfigBinder.Main], 1, 2, AddErrorLog) { Repeatable = true },
         new("pid", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().PidFile = c.Document.ResolvePath(c.Arg(0))),
         new("control_socket", [ConfigBinder.Main], 1, 1, SetControlSocket),
         new("audit_log", [ConfigBinder.Main], 1, 1, c => c.Scope.Get<MainSettings>().AuditLogPath = c.Arg(0) == Off ? "" : c.Document.ResolvePath(c.Arg(0))),
@@ -25,11 +25,11 @@ internal sealed class MainSettings : IConfigSettings
         new("worker_connections", [ConfigBinder.Main, Events], 1, 1, SetConnections),
     ];
 
-    public string? ErrorLogPath { get; private set; }
+    /// <summary>The name of standard error where a file is expected.</summary>
+    public const string Console = "stderr";
 
-    public bool LogToConsole { get; private set; }
-
-    public LogLevel ErrorLogLevel { get; private set; } = LogLevel.Error;
+    /// <summary>Paths, addresses for syslog, or <see cref="Console"/>. Empty for the default.</summary>
+    public List<(string Target, LogLevel Level)> ErrorLogs { get; } = [];
 
     public string? PidFile { get; private set; }
 
@@ -82,29 +82,34 @@ internal sealed class MainSettings : IConfigSettings
         c.Scope.Get<MainSettings>().ControlSocket = path;
     }
 
-    private static void SetErrorLog(DirectiveContext c)
+    private static void AddErrorLog(DirectiveContext c)
     {
-        MainSettings settings = c.Scope.Get<MainSettings>();
-        if (c.Arg(0) == "stderr")
+        LogLevel level = LogLevel.Error;
+        if (c.ArgCount == 2 && !LogLevels.TryParse(c.Arg(1), out level))
         {
-            settings.LogToConsole = true;
-        }
-        else
-        {
-            settings.ErrorLogPath = c.Document.ResolvePath(c.Arg(0));
+            c.Error(1, $"unknown log level \"{c.Arg(1)}\"");
         }
 
-        if (c.ArgCount == 2)
+        string target = c.Arg(0);
+        if (SyslogAddress.IsOne(target))
         {
-            if (LogLevels.TryParse(c.Arg(1), out LogLevel level))
+            if (SyslogAddress.Parse(target, out string? problem) is null)
             {
-                settings.ErrorLogLevel = level;
-            }
-            else
-            {
-                c.Error(1, $"unknown log level \"{c.Arg(1)}\"");
+                c.Error(0, problem!);
             }
         }
+        else if (target != Console)
+        {
+            target = c.Document.ResolvePath(target);
+        }
+
+        List<(string Target, LogLevel Level)> logs = c.Scope.Get<MainSettings>().ErrorLogs;
+        if (logs.Exists(l => LogFiles.Comparer.Equals(l.Target, target)))
+        {
+            c.Error(0, $"\"{c.Arg(0)}\" is there twice");
+        }
+
+        logs.Add((target, level));
     }
 
     private static void SetLogRotation(DirectiveContext c)
