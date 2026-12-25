@@ -69,6 +69,9 @@ These settings of other versions apply too: `client_header_timeout`, `client_bod
 - **`reuseport` is accepted and does nothing.** The server spreads the work by itself.
 - **No `quic_retry`, `quic_gso`, `quic_host_key` or `quic_bpf`.** MsQuic asks a client to prove its address by itself when many handshakes are open, uses segmentation offload where it exists, and follows clients that change their network.
 - **The UDP port is taken on every address of the machine,** also with `listen 127.0.0.1:443 quic`, because MsQuic works that way. Clients on other addresses are refused during the handshake. Use the firewall if they should get no answer at all. No other program can use the same UDP port on another address.
+- **A busy connection may pass `keepalive_requests`.** Like after a reload, the server waits for a moment without new requests, for up to 10 seconds, before it ends the connection. Chrome fails a request that it starts at the very moment when it is told to use another connection; with nginx this can happen after every 1,000 requests of a busy page.
+- **Do not confine the server to some of the machine's processors** (`AllowedCPUs`, `taskset`, `docker --cpuset-cpus`). MsQuic prepares itself for all of them, and under load about one new connection in 100 then takes a second longer. Limits on processor time (`CPUQuota`, `docker --cpus`) are fine.
+- **Clients behind the UDP ports 1900, 5353 and 11211 get no answer,** because attackers use them for reflection. MsQuic decides that. Browsers use HTTP/2 then.
 - **Priorities are read and not used,** because QUIC in .NET cannot send one stream before another.
 
 ## What protects the server

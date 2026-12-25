@@ -64,6 +64,7 @@
     <Project Path="bench/NETWebServer.Bench.Hybrid/NETWebServer.Bench.Hybrid.csproj" />
     <Project Path="bench/NETWebServer.Bench.Kestrel/NETWebServer.Bench.Kestrel.csproj" />
     <Project Path="bench/NETWebServer.Bench.Own/NETWebServer.Bench.Own.csproj" />
+    <Project Path="bench/NETWebServer.Bench.Quic/NETWebServer.Bench.Quic.csproj" />
     <Project Path="bench/NETWebServer.Bench.Report/NETWebServer.Bench.Report.csproj" />
     <Project Path="bench/NETWebServer.Bench.Runner/NETWebServer.Bench.Runner.csproj" />
     <Project Path="bench/NETWebServer.Bench.Tests/NETWebServer.Bench.Tests.csproj" />

@@ -19,6 +19,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
 {
     private const int MaintenanceSeconds = 10;
     private const int MaxRetired = 4;
+    private const int ManyEnded = 1000;
     private static readonly TimeSpan FirstRetireDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan LastRetireDelay = TimeSpan.FromSeconds(30);
 
@@ -44,6 +45,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     private AuditLog? _audit;
     private string? _pidFile;
     private int _seconds;
+    private int _mostConnections;
     private long _reportedDrops;
 
     private ServerHost(CommandLine options, ServerConfig config, Commands commands, ServiceNotifier service)
@@ -512,6 +514,21 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         if (++_seconds % MaintenanceSeconds == 0 || pressure != MemoryPressure.Normal)
         {
             _services.Buffers.Trim();
+            ReturnMemoryAfterMany();
+        }
+    }
+
+    /// <summary>After many connections have ended, their native memory goes back to the system.</summary>
+    private void ReturnMemoryAfterMany()
+    {
+        int count = _connections.Count;
+        _mostConnections = Math.Max(_mostConnections, count);
+        if (_mostConnections - count >= ManyEnded)
+        {
+            _mostConnections = count;
+
+            // Not on the timer thread, because it can take a while.
+            ThreadPool.QueueUserWorkItem(static _ => LowMemory.ReturnFree());
         }
     }
 

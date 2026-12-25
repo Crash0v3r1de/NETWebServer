@@ -26,6 +26,12 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     private const long LingerMs = 5000;
 
+    /// <summary>
+    /// How long the client has to close the connection itself once everything is answered. Firefox drops
+    /// what a page has not read yet as soon as the server closes, even if all of it has arrived.
+    /// </summary>
+    private const long LeaveMs = 5000;
+
     /// <summary>How long to wait for the client to confirm that it opens no more streams.</summary>
     private const long RetireMs = 1000;
 
@@ -64,10 +70,16 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     private long _armedFor = Never;
     private long _idleDeadline = Never;
+    private long _quietDeadline = Never;
+    private long _quietLimit;
     private long _retireDeadline = Never;
     private long _headDeadline = Never;
     private long _sendDeadline = Never;
+    private long _leaveDeadline = Never;
     private long _lingerDeadline = Never;
+
+    /// <summary>The client had enough time to close the connection.</summary>
+    private bool _isLate;
 
     public Http2Session(Http1Endpoint endpoint, ListenerState state, Transport transport, long connectionId, ProxyPreface? preface)
     {
@@ -86,7 +98,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
     {
         lock (_gate)
         {
-            Retire();
+            RetireWhenQuiet();
         }
 
         StartPump();
@@ -152,7 +164,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
                 CheckDrained();
             }
 
-            if (_lingerDeadline == Never)
+            if (_lingerDeadline == Never && _leaveDeadline == Never)
             {
                 _transport.Abort();
             }
@@ -324,6 +336,17 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     // --- Closing and time limits ---
 
+    /// <summary>Ends the connection at the next moment in which the client does not seem to start requests.</summary>
+    private void RetireWhenQuiet()
+    {
+        if (!_closing && !_retiring && _quietDeadline == Never)
+        {
+            _quietLimit = Now + QuietMoment.MaxWaitMs;
+            _quietDeadline = Now + QuietMoment.Ms;
+            ArmTimer(_quietDeadline);
+        }
+    }
+
     /// <summary>
     /// Ends the connection without losing requests that are on their way: the client is told to open no more
     /// streams, and the last one is named after it had time to read that (RFC 9113, 6.8).
@@ -337,6 +360,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
         _retiring = true;
         _idleDeadline = Never;
+        _quietDeadline = Never;
         QueueGoAway(Http2Error.None, int.MaxValue);
         RetirePing.CopyTo(QueueControl(8, Http2FrameType.Ping, Http2Flags.None, 0));
         _retireDeadline = Now + RetireMs;
@@ -355,6 +379,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
         _closing = true;
         _idleDeadline = Never;
+        _quietDeadline = Never;
         _retireDeadline = Never;
         _finalStream = _lastStream;
         QueueGoAway(error, _lastStream);
@@ -421,12 +446,22 @@ internal sealed partial class Http2Session : ITimeoutHandler
                 failed = true;
             }
 
-            if (_idleDeadline <= now || _retireDeadline <= now)
+            if (_leaveDeadline <= now)
+            {
+                _leaveDeadline = Never;
+                _isLate = true;
+            }
+
+            if (_quietDeadline <= now)
+            {
+                Retire();
+            }
+            else if (_idleDeadline <= now || _retireDeadline <= now)
             {
                 GoAway(Http2Error.None);
             }
 
-            long next = Math.Min(Math.Min(_sendDeadline, _lingerDeadline), Math.Min(_headDeadline, Math.Min(_idleDeadline, _retireDeadline)));
+            long next = Math.Min(Math.Min(_sendDeadline, Math.Min(_leaveDeadline, _lingerDeadline)), Math.Min(_headDeadline, Math.Min(Math.Min(_idleDeadline, _quietDeadline), _retireDeadline)));
             Http2Exchange? late = null;
             foreach (Http2Exchange exchange in _streams.Values)
             {

@@ -504,6 +504,64 @@ public class Http2Tests
     }
 
     [Fact]
+    public async Task A_connection_with_enough_requests_ends_only_in_a_quiet_moment()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 3;");
+        using HttpClient client = Browser(server);
+        for (int i = 0; i < 30; i++)
+        {
+            Assert.Equal("Hello, World!", await client.GetStringAsync("/hello"));
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(1, server.Connections.Count);
+        await TestServer.Eventually(() => server.Connections.Count == 0, "ended");
+    }
+
+    [Fact]
+    public async Task The_client_closes_first_if_it_does_so_in_time()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 1;");
+        using Http2RawClient client = await ConnectAsync(server);
+        await client.SendAsync(Request(1, "/hello"));
+        _ = await client.ReadAsync(Http2FrameType.GoAway);
+        _ = await client.ReadAsync(Http2FrameType.GoAway);
+        Task<Frame?> next = client.ReadAsync();
+        await Task.Delay(1500);
+        Assert.False(next.IsCompleted, "The server closed the connection at once.");
+        Assert.Null(await next.WaitAsync(TimeSpan.FromSeconds(20)));
+    }
+
+    [Fact]
+    public async Task Slow_readers_get_everything_when_their_connection_ends()
+    {
+        using var files = new Certificates();
+        using X509Certificate2 authority = Certificates.Authority("Test");
+        using X509Certificate2 certificate = Certificates.Issue(authority, "localhost");
+        string tls = files.Write("site", certificate);
+        await using TestServer server = Server(tls, "keepalive_requests 1;", ssl: true);
+        await Parallel.ForEachAsync(Enumerable.Range(0, 60), new ParallelOptions { MaxDegreeOfParallelism = 10 }, async (i, stop) =>
+        {
+            using var handler = new SocketsHttpHandler { UseProxy = false, InitialHttp2StreamWindowSize = 1 << 20 };
+            handler.SslOptions.RemoteCertificateValidationCallback = delegate { return true; };
+            handler.SslOptions.EnabledSslProtocols = i % 2 == 0 ? System.Security.Authentication.SslProtocols.Tls12 : System.Security.Authentication.SslProtocols.Tls13;
+            using var client = new HttpClient(handler) { DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
+            using HttpResponseMessage response = await client.GetAsync($"https://{server.Listener!.Address}/large", HttpCompletionOption.ResponseHeadersRead, stop);
+            await using Stream body = await response.Content.ReadAsStreamAsync(stop);
+            byte[] buffer = new byte[100_000];
+            int length = 0;
+            int count;
+            while ((count = await body.ReadAsync(buffer, stop)) > 0)
+            {
+                length += count;
+                await Task.Delay(i % 5 * 4, stop);
+            }
+
+            Assert.Equal(3_000_000, length);
+        });
+    }
+
+    [Fact]
     public async Task A_client_that_does_not_confirm_is_not_waited_for()
     {
         await using TestServer server = Server(http: "keepalive_requests 1;");

@@ -288,7 +288,8 @@ public sealed class Http3Tests : IDisposable
         await using Http3RawClient client = await ConnectAsync(server, kind == "c" ? hex : "0400");
         if (kind != "c")
         {
-            _ = await client.OpenAsync(Hex(hex), end: true, kind == "u" ? QuicStreamType.Unidirectional : QuicStreamType.Bidirectional);
+            // The server reads both control streams at the same time. If this one ended, that could be noticed first.
+            _ = await client.OpenAsync(Hex(hex), end: hex != "00", kind == "u" ? QuicStreamType.Unidirectional : QuicStreamType.Bidirectional);
         }
 
         Assert.Equal(error, await client.ReadCloseAsync());
@@ -417,6 +418,12 @@ public sealed class Http3Tests : IDisposable
         using HttpClient client = Browser(server);
         await Parallel.ForEachAsync(Enumerable.Range(0, 500), new ParallelOptions { MaxDegreeOfParallelism = 10 }, async (i, stop) =>
         {
+            if (i % 50 == 0)
+            {
+                // Now and then all are quiet, which is what the server waits for.
+                await Task.Delay(200, stop);
+            }
+
             while (true)
             {
                 try
@@ -432,6 +439,27 @@ public sealed class Http3Tests : IDisposable
                 }
             }
         });
+    }
+
+    [Fact]
+    public async Task A_connection_with_enough_requests_ends_only_in_a_quiet_moment()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 3;");
+        await using Http3RawClient client = await ConnectAsync(server);
+        await using QuicStream control = await client.Connection.AcceptInboundStreamAsync();
+        byte[] frames = new byte[100];
+        int length = await control.ReadAsync(frames);
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.Equal("Hello, World!", (await client.ExchangeAsync(Request("/hello"))).Body);
+        }
+
+        // It is told once it starts no more, even if a response is still on its way.
+        Task<int> next = control.ReadAsync(frames.AsMemory(length)).AsTask();
+        await using QuicStream open = await client.OpenAsync(Request("/slow"), end: false);
+        Assert.False(next.IsCompleted, "The client was told to leave while it was busy.");
+        length += await next.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.EndsWith("0708FFFFFFFFFFFFFFFC", Convert.ToHexString(frames[..length]), StringComparison.Ordinal);
     }
 
     [Fact]

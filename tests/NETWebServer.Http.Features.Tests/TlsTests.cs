@@ -65,6 +65,18 @@ public sealed class TlsTests : IDisposable
 
     private static string NameOf(SslStream stream) => ((X509Certificate2)stream.RemoteCertificate!).GetNameInfo(X509NameType.SimpleName, false);
 
+    [Fact]
+    public async Task Waiting_connections_keep_no_buffers_in_openssl()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux uses OpenSSL.");
+        await using TestServer server = Start();
+        Assert.True(LowMemory.UseSmallTls());
+        using SslStream stream = await Connect(server, "one.example");
+
+        // .NET made the context of this connection, and the option is set in it.
+        Assert.True(LowMemory.SmallTlsContexts > 0);
+    }
+
     [Theory]
     [InlineData(SslProtocols.Tls12, "TLSv1.2")]
     [InlineData(SslProtocols.Tls13, "TLSv1.3")]

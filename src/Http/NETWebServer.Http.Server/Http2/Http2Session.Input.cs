@@ -506,6 +506,11 @@ internal sealed partial class Http2Session
             _streams.Add(streamId, exchange);
             _running++;
             _idleDeadline = Never;
+            if (_quietDeadline != Never)
+            {
+                _quietDeadline = Math.Min(Now + QuietMoment.Ms, _quietLimit);
+            }
+
             AddCredit(1);
             if (Server.KeepAliveTimeoutMs == 0)
             {
@@ -513,7 +518,7 @@ internal sealed partial class Http2Session
             }
             else if (_requests >= Server.KeepAliveRequests)
             {
-                Retire();
+                RetireWhenQuiet();
             }
         }
 

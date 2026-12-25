@@ -9,8 +9,11 @@ namespace NETWebServer.Net.Tls;
 /// <summary>An encrypted connection on top of another transport, in either role.</summary>
 public abstract class SecureTransport : Transport
 {
-    /// <summary>Measured idle cost on top of the plain connection, rounded up. Most of it is native memory.</summary>
-    public static readonly int BytesPerConnection = OperatingSystem.IsWindows() ? 12 * 1024 : 28 * 1024;
+    /// <summary>
+    /// Measured idle cost on top of the plain connection after a response of 64 KB, rounded up. Most of
+    /// it is native memory. On Linux it is 17 KB less while all responses were small.
+    /// </summary>
+    public static readonly int BytesPerConnection = OperatingSystem.IsWindows() ? 12 * 1024 : 48 * 1024;
 
     /// <summary>The most data in one TLS record. SslStream sends each record on its own anyway.</summary>
     private const int MaxRecordBytes = 16 * 1024;

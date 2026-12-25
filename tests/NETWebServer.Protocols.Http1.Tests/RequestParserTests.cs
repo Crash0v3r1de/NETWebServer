@@ -154,15 +154,18 @@ public class RequestParserTests
         // 32 KB fed byte by byte. Scanning again each time would read about 500 MB per round.
         byte[] input = Encoding.Latin1.GetBytes("GET / HTTP/1.1\r\nHost: a\r\nX: " + new string('a', 32_000));
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool waited = true;
         for (int round = 0; round < 20; round++)
         {
             _parser.Reset();
             for (int i = 1; i <= input.Length; i++)
             {
-                Assert.Equal(ParseStatus.NeedMore, _parser.Parse(input.AsSpan(0, i), Http1RequestParser.MaxHeadBytes));
+                // An assertion here would cost more than the parser.
+                waited &= _parser.Parse(input.AsSpan(0, i), Http1RequestParser.MaxHeadBytes) == ParseStatus.NeedMore;
             }
         }
 
+        Assert.True(waited);
         Assert.True(clock.ElapsedMilliseconds < 1000, $"{clock.ElapsedMilliseconds} ms");
     }
 

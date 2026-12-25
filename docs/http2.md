@@ -21,7 +21,7 @@ server {
 - `listen 443 ssl http2;` was the older way to write it. It is refused with a hint.
 - Limits such as `client_max_body_size`, `limit_req`, `keepalive_requests` and the timeouts work for each request, as with HTTP/1.1. `$server_protocol` is `HTTP/2.0`.
 - Server push does not exist. Browsers have removed it.
-- After a reload, and after `keepalive_requests`, open connections finish their requests and are then closed. The client is told first and gets a round trip to stop, so requests that are on their way are still answered.
+- After a reload, and after `keepalive_requests`, open connections finish their requests and are then closed. The server waits for a moment without new requests for that, up to 10 seconds, because Chrome can lose a request that it starts at the very moment when it is told. The client is told first and gets a round trip to stop, so requests that are on their way are still answered. Then it has 5 seconds to close the connection itself, because Firefox drops what a page has not read yet when the server closes.
 
 ## HTTP/2 to the servers behind the proxy
 

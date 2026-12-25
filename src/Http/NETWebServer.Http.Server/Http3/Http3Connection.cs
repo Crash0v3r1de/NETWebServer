@@ -28,8 +28,11 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
     /// <summary>How long to wait for the client to learn that it should open no more streams.</summary>
     private const long RetireMs = 1000;
 
-    /// <summary>How long the client then has to read the number of the last request and to leave.</summary>
-    private const long LingerMs = 1000;
+    /// <summary>
+    /// How long the client then has to close the connection itself. Closing by the server would drop what the
+    /// client has not read yet.
+    /// </summary>
+    private const long LingerMs = 5000;
 
     private const long Never = long.MaxValue;
 
@@ -61,6 +64,8 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
     private bool _isShut;
 
     private long _idleDeadline = Never;
+    private long _quietDeadline = Never;
+    private long _quietLimit;
     private long _retireDeadline = Never;
     private long _lingerDeadline = Never;
 
@@ -102,7 +107,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
     {
         lock (_gate)
         {
-            Retire();
+            RetireWhenQuiet();
         }
     }
 
@@ -225,9 +230,18 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
                 number = ++_requests;
                 _nextStream = Math.Max(_nextStream, stream.Id + 4);
                 _idleDeadline = Never;
-                if (Server.KeepAliveTimeoutMs == 0 || _requests >= Server.KeepAliveRequests)
+                if (_quietDeadline != Never)
+                {
+                    _quietDeadline = Math.Min(Now + QuietMoment.Ms, _quietLimit);
+                }
+
+                if (Server.KeepAliveTimeoutMs == 0)
                 {
                     Retire();
+                }
+                else if (_requests >= Server.KeepAliveRequests)
+                {
+                    RetireWhenQuiet();
                 }
             }
         }
@@ -573,6 +587,17 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
 
     // --- Closing and time limits ---
 
+    /// <summary>Ends the connection at the next moment in which the client does not seem to start requests.</summary>
+    private void RetireWhenQuiet()
+    {
+        if (!_closing && !_retiring && _quietDeadline == Never)
+        {
+            _quietLimit = Now + QuietMoment.MaxWaitMs;
+            _quietDeadline = Now + QuietMoment.Ms;
+            ArmTimer();
+        }
+    }
+
     /// <summary>
     /// Ends the connection without losing requests that are on their way: the client is told to open no
     /// more streams, and the last one is named after it had time to read that (RFC 9114, 5.2).
@@ -586,6 +611,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
 
         _retiring = true;
         _idleDeadline = Never;
+        _quietDeadline = Never;
         QueueGoAway(QuicInteger.Max - 3);
         _retireDeadline = Now + RetireMs;
         ArmTimer();
@@ -604,7 +630,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
                 QueueGoAway(_nextStream);
                 Linger();
             }
-            else if (_idleDeadline <= now)
+            else if (_idleDeadline <= now || _quietDeadline <= now)
             {
                 Retire();
             }
@@ -624,7 +650,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
 
     private void ArmTimer()
     {
-        long next = Math.Min(_lingerDeadline, Math.Min(_idleDeadline, _retireDeadline));
+        long next = Math.Min(Math.Min(_lingerDeadline, _quietDeadline), Math.Min(_idleDeadline, _retireDeadline));
         if (next != Never && !_ended)
         {
             Endpoint.Timers.Schedule(_timer, Math.Max(next - Now, 0));

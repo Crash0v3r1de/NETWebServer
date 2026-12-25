@@ -1,5 +1,7 @@
 # HTTP/3 compared with nginx
 
+Newer figures, from two machines and with browsers, are in [encrypted-connections.md](encrypted-connections.md).
+
 Measured on 2026-12-25 on one virtual machine with Debian 13 and 4 processors. Client and server share it, so only compare the rows with each other. nginx is version 1.26.3 with `reuseport` and one worker for each processor. The client is .NET's `HttpClient`, which takes up about half of the machine. Two runs of 8 seconds each; the table has their mean.
 
 | Case | Server | Requests/s | Server CPU for each request | p50 | p99 |

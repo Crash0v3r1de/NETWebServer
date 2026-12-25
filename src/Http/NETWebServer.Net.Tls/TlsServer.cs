@@ -4,6 +4,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using NETWebServer.Platform;
 
 namespace NETWebServer.Net.Tls;
 
@@ -91,6 +92,7 @@ public sealed class TlsServer : IDisposable
     public static TlsServer Create(TlsServerSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        LowMemory.UseSmallTls();
         var server = new TlsServer(settings);
         try
         {

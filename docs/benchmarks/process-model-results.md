@@ -4,7 +4,7 @@ Results of 25 December 2026. The question is decision D2: should NETWebServer st
 
 ## Result
 
-**Recommendation: keep one process.** The rule set before the test was: keep one process unless workers are clearly more secure or efficient **and** limits stay accurate. Limits do not stay accurate, and workers do the same work with about the same processor time and much more memory.
+**Decision: one process with many threads,** confirmed by the project owner on 25 December 2026. The rule set before the test was: keep one process unless workers are clearly more secure or efficient **and** limits stay accurate. Limits do not stay accurate, and workers do the same work with about the same processor time and much more memory.
 
 | | One process | Several workers |
 |---|---|---|
@@ -19,7 +19,7 @@ Results of 25 December 2026. The question is decision D2: should NETWebServer st
 
 Workers have two real advantages: a crash affects fewer clients, and answers are steadier under high load. The second is worth working on inside the one process, see [What to improve](#what-to-improve-in-the-one-process).
 
-**The project owner decides.** To repeat the test on other machines, see [bench/process-model](../../bench/process-model/README.md).
+To repeat the test on other machines, see [bench/process-model](../../bench/process-model/README.md).
 
 ## How it was tested
 

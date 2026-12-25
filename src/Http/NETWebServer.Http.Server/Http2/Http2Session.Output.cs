@@ -64,6 +64,7 @@ internal sealed partial class Http2Session
         {
             if (_pumping || !HasWork())
             {
+                WaitForClientToLeave();
                 return;
             }
 
@@ -92,7 +93,19 @@ internal sealed partial class Http2Session
     }
 
     /// <summary>Everything is answered, and the client was told that no more requests are accepted.</summary>
-    private bool MustShutDown => _closing && !_shutDown && !_ended && _running == 0 && _sending.Count == 0;
+    private bool IsFinished => _closing && !_shutDown && !_ended && _running == 0 && _sending.Count == 0;
+
+    /// <summary>The server closes the connection, because the client did not or because it broke the rules.</summary>
+    private bool MustShutDown => IsFinished && (_failed || _isLate);
+
+    private void WaitForClientToLeave()
+    {
+        if (IsFinished && !_failed && !_isLate && _leaveDeadline == Never)
+        {
+            _leaveDeadline = Now + LeaveMs;
+            ArmTimer(_leaveDeadline);
+        }
+    }
 
     private async Task PumpAsync()
     {
@@ -122,6 +135,7 @@ internal sealed partial class Http2Session
                         if (!shutDown)
                         {
                             _pumping = false;
+                            WaitForClientToLeave();
                             CheckDrained();
                             return;
                         }
