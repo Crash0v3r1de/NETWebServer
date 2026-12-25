@@ -61,7 +61,7 @@ public sealed class Listener : IDisposable
                 }
             }
 
-            opened.ForEach(s => s.Listen(backlog));
+            opened.ForEach(s => s.Listen(QueueLength(backlog)));
         }
         catch
         {
@@ -98,6 +98,11 @@ public sealed class Listener : IDisposable
 
         Task.WaitAll([.. _loops], TimeSpan.FromSeconds(5));
     }
+
+    // Windows cuts the queue to 200 and refuses clients beyond that. Only a negative number, called
+    // SOMAXCONN_HINT there, gets a longer one, up to 65,535.
+    private static int QueueLength(int backlog) =>
+        OperatingSystem.IsWindows() && backlog > 200 ? -Math.Min(backlog, ushort.MaxValue) : backlog;
 
     private static Socket Open(IPEndPoint address, bool reusePort)
     {

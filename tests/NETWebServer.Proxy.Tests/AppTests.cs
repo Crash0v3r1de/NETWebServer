@@ -310,6 +310,7 @@ public sealed class AppTests : ProxyTest
         });
         await using TestServer server = StartPhp(backend);
         Assert.Equal("200", Status(await server.ExchangeAsync(Request("/index.php"))));
+        await TestServer.Eventually(() => server.ErrorLog.Contains('x', StringComparison.Ordinal), "error output is not logged");
         Assert.InRange(server.ErrorLog.Count(c => c == 'x'), 1, 9000);
     }
 

@@ -41,7 +41,14 @@ public sealed class CacheCommandTests
 
         using (var client = new HttpClient())
         {
-            string metrics = await client.GetStringAsync(new Uri($"http://{address}/metrics"), TestContext.Current.CancellationToken);
+            // A request is counted just after its response was sent.
+            string metrics = "";
+            for (int i = 0; i < 100 && !metrics.Contains("status=\"miss\"} 5\n", StringComparison.Ordinal); i++)
+            {
+                await Task.Delay(i == 0 ? 0 : 50, TestContext.Current.CancellationToken);
+                metrics = await client.GetStringAsync(new Uri($"http://{address}/metrics"), TestContext.Current.CancellationToken);
+            }
+
             Assert.Contains("netwebserver_cache_requests_total{cache=\"pages\",status=\"hit\"} 2\n", metrics, StringComparison.Ordinal);
             Assert.Contains("netwebserver_cache_requests_total{cache=\"pages\",status=\"miss\"} 5\n", metrics, StringComparison.Ordinal);
             Assert.Contains("netwebserver_cache_entries{cache=\"pages\"} 1\n", metrics, StringComparison.Ordinal);

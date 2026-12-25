@@ -1,4 +1,5 @@
 using NETWebServer.Core;
+using NETWebServer.Platform;
 
 namespace NETWebServer.Net;
 
@@ -118,7 +119,7 @@ public sealed class ConnectionTable
             connection.CloseWhenIdle();
         }
 
-        ThreadPool.UnsafeQueueUserWorkItem(static c => _ = RunAsync(c), connection, preferLocal: false);
+        PromptWork.Queue(static c => _ = RunAsync(c), connection);
     }
 
     /// <summary>Closes waiting connections, longest open first within each shard, to free memory.</summary>

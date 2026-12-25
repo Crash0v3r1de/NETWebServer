@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using NETWebServer.Core;
+using NETWebServer.Platform;
 
 namespace NETWebServer.Net.Tests;
 
@@ -27,6 +28,46 @@ public sealed class NetTests : IListenerEvents, IDisposable
         _listeners.Add(listener);
         listener.Start();
         return listener;
+    }
+
+    [Fact]
+    public void QueuesAsManyClientsAsConfigured()
+    {
+        // Nothing accepts them. Linux has its own limit, usually 4,096.
+        using var listener = new Listener(new IPEndPoint(IPAddress.Loopback, 0), 511, new ConnectionTable(new MemoryBudget(1 << 20), 1000, 0), t => new Waiting(t), this);
+        var clients = new List<Socket>();
+        try
+        {
+            for (int i = 0; i < 400; i++)
+            {
+                clients.Add(Connect(listener));
+            }
+        }
+        finally
+        {
+            clients.ForEach(c => c.Dispose());
+        }
+    }
+
+    [Fact]
+    public void PromptWorkRunsOnceWithItsState()
+    {
+        var seen = new int[1000];
+        using var done = new CountdownEvent(seen.Length);
+        for (int i = 0; i < seen.Length; i++)
+        {
+            int index = i;
+            PromptWork.Queue(
+                state =>
+                {
+                    Interlocked.Increment(ref state[index]);
+                    done.Signal();
+                },
+                seen);
+        }
+
+        Assert.True(done.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.All(seen, count => Assert.Equal(1, count));
     }
 
     private static Socket Connect(Listener listener)

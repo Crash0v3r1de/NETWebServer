@@ -22,4 +22,4 @@ This is one of the two projects allowed to use P/Invoke and `unsafe`. Each entry
 | `statx` | Linux | The owner and group of a key file (`OtherAccount`), which .NET does not tell |
 | `RegisterEventSourceW`, `ReportEventW`, `DeregisterEventSource` | Windows | Report why a service could not start, before its own log is open |
 
-`AllowUnsafeBlocks` is on only for the code that `LibraryImport` generates. There is no hand-written unsafe code.
+`AllowUnsafeBlocks` is on for the code that `LibraryImport` generates. The only hand-written unsafe code is in `PromptWork`: .NET takes work with the rank of finished network operations only through a pointer to a `NativeOverlapped`, which it makes and frees itself.
