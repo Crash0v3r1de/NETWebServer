@@ -13,4 +13,5 @@ bench/results/incoming/*
 !bench/results/incoming/README.md
 
 # Sign-in details of test machines
+machine-creds.txt
 windows-machines-creds.txt
