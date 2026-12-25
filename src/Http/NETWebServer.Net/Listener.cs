@@ -25,6 +25,7 @@ public sealed class Listener : IDisposable
     private readonly Socket[] _sockets;
     private readonly List<Task> _loops = [];
     private volatile bool _stopping;
+    private bool _acceptsWaiting;
 
     /// <summary>Opens the address. Throws <see cref="SocketException"/> if it is in use or not allowed.</summary>
     /// <param name="address">Where to listen. Port 0 chooses a free port.</param>
@@ -113,6 +114,9 @@ public sealed class Listener : IDisposable
             {
                 // Without this, another program could bind the same port and take connections.
                 socket.ExclusiveAddressUse = true;
+
+                // A client can give up between the question whether one waits and the accept.
+                socket.Blocking = false;
             }
 
             if (address.AddressFamily == AddressFamily.InterNetworkV6)
@@ -171,6 +175,33 @@ public sealed class Listener : IDisposable
             }
 
             Accept(client);
+
+            // On Windows the next asynchronous accept ends only after a turn in the queue of the thread
+            // pool, even if clients are waiting. On a busy server that is one client every 50 ms.
+            // One loop at a time does this. Several would reach for the same client.
+            if (OperatingSystem.IsWindows() && !Interlocked.Exchange(ref _acceptsWaiting, true))
+            {
+                while (!_stopping && AcceptWaiting(listener) is { } next)
+                {
+                    Accept(next);
+                }
+
+                Volatile.Write(ref _acceptsWaiting, false);
+            }
+        }
+    }
+
+    /// <summary>Accepts a client that is already waiting, or returns null.</summary>
+    private static Socket? AcceptWaiting(Socket listener)
+    {
+        try
+        {
+            return listener.Poll(0, SelectMode.SelectRead) ? listener.Accept() : null;
+        }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException)
+        {
+            // The client gave up, or something that the next asynchronous accept reports.
+            return null;
         }
     }
 

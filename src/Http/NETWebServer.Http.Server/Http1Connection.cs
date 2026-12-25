@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
+using NETWebServer.Platform;
 using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Protocols.Preface;
@@ -30,6 +31,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     /// <summary>Answered requests that may wait for the output buffer to be sent before they are logged.</summary>
     private const int MaxUnlogged = 16;
+
+    /// <summary>How many requests that were already there may be answered before others get a turn.</summary>
+    private const int MaxInTurn = 16;
 
     private const int Active = 0;
     private const int Idle = 1;
@@ -63,6 +67,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private Http1Exchange? _firstUnlogged;
     private Http1Exchange? _lastUnlogged;
     private int _unlogged;
+    private PromptWork? _nextTurn;
 
     public Http1Connection(Http1Endpoint endpoint, Transport transport)
     {
@@ -118,6 +123,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     {
         Http1Exchange? exchange = null;
         int requests = 0;
+        int inTurn = 0;
         try
         {
             _ = UseCurrentSettings();
@@ -150,6 +156,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                         }
 
                         LogAnswered();
+                        await (_nextTurn ??= new PromptWork());
                     }
                 }
                 else
@@ -173,12 +180,22 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
                     // Hold no memory while waiting for the next request.
                     ReturnBuffers();
+                    if (inTurn >= MaxInTurn)
+                    {
+                        // A fast client has its next request here before this one is finished. It would
+                        // keep the processor, and on a busy server others would wait for seconds.
+                        inTurn = 0;
+                        await (_nextTurn ??= new PromptWork());
+                    }
+
                     if (!BeginIdle(requests))
                     {
                         return;
                     }
 
-                    IoResult ready = await _transport.WaitForDataAsync().ConfigureAwait(false);
+                    ValueTask<IoResult> waiting = _transport.WaitForDataAsync();
+                    inTurn = waiting.IsCompleted ? inTurn + 1 : 0;
+                    IoResult ready = await waiting.ConfigureAwait(false);
                     if (!EndIdle() || !ready.Ok || !PrepareFill())
                     {
                         return;

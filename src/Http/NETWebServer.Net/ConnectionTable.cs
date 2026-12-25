@@ -119,7 +119,7 @@ public sealed class ConnectionTable
             connection.CloseWhenIdle();
         }
 
-        PromptWork.Queue(static c => _ = RunAsync(c), connection);
+        PromptWork.Queue(() => _ = RunAsync(connection));
     }
 
     /// <summary>Closes waiting connections, longest open first within each shard, to free memory.</summary>

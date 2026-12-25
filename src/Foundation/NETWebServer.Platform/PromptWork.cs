@@ -1,57 +1,83 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 
 namespace NETWebServer.Platform;
 
 /// <summary>
-/// Queues work with the same rank as finished network operations.
+/// Work with the same rank as finished network operations. Waiting for it with <c>await</c> lets
+/// everything that is already waiting go first. An object can be used again, but only by one at a time.
 /// </summary>
 /// <remarks>
 /// On Windows the thread pool runs finished network operations before everything else that is
 /// queued. While busy connections use all processors, ordinary work gets one turn about every
 /// 30 milliseconds, so a hundred new clients would wait for seconds. On Linux both share one queue.
 /// </remarks>
-public static class PromptWork
+public sealed class PromptWork
 {
-    public static void Queue<T>(Action<T> run, T state)
-        where T : class
+    private readonly WorkItem _item = new();
+
+    /// <summary>Queues work that is done once.</summary>
+    public static void Queue(Action work)
     {
-        ArgumentNullException.ThrowIfNull(run);
-        if (OperatingSystem.IsWindows())
-        {
-            QueueWindows(new Item<T>(run, state));
-        }
-        else
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(run, state, preferLocal: false);
-        }
+        ArgumentNullException.ThrowIfNull(work);
+        new WorkItem().Queue(work);
     }
 
-    [SupportedOSPlatform("windows")]
-    private static unsafe void QueueWindows(Item item)
+    public Awaiter GetAwaiter() => new(this);
+
+    public readonly struct Awaiter(PromptWork work) : ICriticalNotifyCompletion
     {
-        // The item stays alive until Free, because the packed structure refers to it.
-        NativeOverlapped* packed = item.UnsafePack(
-            static (_, _, done) =>
+        public bool IsCompleted => false;
+
+        public void GetResult()
+        {
+        }
+
+        public void OnCompleted(Action continuation) => work._item.Queue(continuation);
+
+        public void UnsafeOnCompleted(Action continuation) => work._item.Queue(continuation);
+    }
+
+    private sealed class WorkItem : Overlapped, IThreadPoolWorkItem
+    {
+        private Action? _work;
+
+        public void Queue(Action work)
+        {
+            _work = work;
+            if (!OperatingSystem.IsWindows() || !TryQueueWindows())
             {
-                var item = (Item)Overlapped.Unpack(done);
-                Overlapped.Free(done);
-                item.Run();
-            },
-            null);
-        if (!ThreadPool.UnsafeQueueNativeOverlapped(packed))
-        {
-            Overlapped.Free(packed);
-            ThreadPool.UnsafeQueueUserWorkItem(static i => i.Run(), item, preferLocal: false);
+                ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
+            }
         }
-    }
 
-    private abstract class Item : Overlapped
-    {
-        public abstract void Run();
-    }
+        public void Execute()
+        {
+            // Cleared first, because the work may queue this object again.
+            Action work = _work!;
+            _work = null;
+            work();
+        }
 
-    private sealed class Item<T>(Action<T> run, T state) : Item
-    {
-        public override void Run() => run(state);
+        [SupportedOSPlatform("windows")]
+        private unsafe bool TryQueueWindows()
+        {
+            // This object stays alive until Free, because the packed structure refers to it.
+            NativeOverlapped* packed = UnsafePack(
+                static (_, _, done) =>
+                {
+                    var item = (WorkItem)Unpack(done);
+                    Free(done);
+                    item.Execute();
+                },
+                null);
+            if (ThreadPool.UnsafeQueueNativeOverlapped(packed))
+            {
+                return true;
+            }
+
+            Free(packed);
+            return false;
+        }
     }
 }

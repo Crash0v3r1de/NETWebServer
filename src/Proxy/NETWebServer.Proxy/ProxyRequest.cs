@@ -210,7 +210,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<PhaseResult> TryServersAsync(bool sendsBody)
     {
-        long started = Environment.TickCount64;
+        long started = PreciseTime.Milliseconds;
         int answer = 0;
         while (true)
         {
@@ -228,7 +228,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             }
 
             bool last = (_settings.MaxTries > 0 && _choice.Tried.Count >= _settings.MaxTries)
-                || (_settings.TriesTimeoutMs > 0 && Environment.TickCount64 - started >= _settings.TriesTimeoutMs);
+                || (_settings.TriesTimeoutMs > 0 && PreciseTime.Milliseconds - started >= _settings.TriesTimeoutMs);
             (PhaseResult? done, answer) = await TryAsync(peer, sendsBody, last).ConfigureAwait(false);
             if (done is not null)
             {
@@ -258,7 +258,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         bool failed = false;
         bool? isError = null;
         bool finished = false;
-        long started = Environment.TickCount64;
+        long started = PreciseTime.Milliseconds;
         int index = AddAttempt(peer);
         _retry = false;
         try
@@ -289,7 +289,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                     records.ErrorOutput = this;
                 }
 
-                _attempts[index].ConnectMs = Environment.TickCount64 - started;
+                _attempts[index].ConnectMs = PreciseTime.Milliseconds - started;
                 bool isSent = await SendAsync(connection, sendsBody).ConfigureAwait(false);
                 _mayKeep &= isSent;
                 _mayWatch = (isSent || !_exchange.HasRequestBody) && !_settings.IgnoresClientAbort && !_mayStore;
@@ -322,7 +322,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
             int status = _connection.Response.Status;
             _attempts[index].Status = status;
-            _attempts[index].HeadMs = Environment.TickCount64 - started;
+            _attempts[index].HeadMs = PreciseTime.Milliseconds - started;
             isError = status is 500 or 502 or 503 or 504;
             NextUpstream flag = FlagOf(status);
             if (flag != NextUpstream.None && !last && _settings.Next.HasFlag(flag) && MayRetry(flag, wasSent: true) && _use.Group.HasOther(_choice)
@@ -347,7 +347,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         finally
         {
             EndWatch();
-            _attempts[index].ResponseMs = Environment.TickCount64 - started;
+            _attempts[index].ResponseMs = PreciseTime.Milliseconds - started;
             if (_connection is { } used)
             {
                 _connection = null;

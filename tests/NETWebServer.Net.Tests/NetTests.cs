@@ -24,7 +24,7 @@ public sealed class NetTests : IListenerEvents, IDisposable
 
     private Listener Listen(ConnectionTable table, IPEndPoint? address = null)
     {
-        var listener = new Listener(address ?? new IPEndPoint(IPAddress.Loopback, 0), 100, table, t => new Waiting(t), this);
+        var listener = new Listener(address ?? new IPEndPoint(IPAddress.Loopback, 0), 511, table, t => new Waiting(t), this);
         _listeners.Add(listener);
         listener.Start();
         return listener;
@@ -50,24 +50,36 @@ public sealed class NetTests : IListenerEvents, IDisposable
     }
 
     [Fact]
-    public void PromptWorkRunsOnceWithItsState()
+    public void PromptWorkRunsOnce()
     {
         var seen = new int[1000];
         using var done = new CountdownEvent(seen.Length);
         for (int i = 0; i < seen.Length; i++)
         {
             int index = i;
-            PromptWork.Queue(
-                state =>
-                {
-                    Interlocked.Increment(ref state[index]);
-                    done.Signal();
-                },
-                seen);
+            PromptWork.Queue(() =>
+            {
+                Interlocked.Increment(ref seen[index]);
+                done.Signal();
+            });
         }
 
         Assert.True(done.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         Assert.All(seen, count => Assert.Equal(1, count));
+    }
+
+    [Fact]
+    public async Task PromptWorkCanBeAwaitedAgain()
+    {
+        var turn = new PromptWork();
+        int thread = 0;
+        for (int i = 0; i < 1000; i++)
+        {
+            await turn;
+            thread = Environment.CurrentManagedThreadId;
+        }
+
+        Assert.NotEqual(0, thread);
     }
 
     private static Socket Connect(Listener listener)

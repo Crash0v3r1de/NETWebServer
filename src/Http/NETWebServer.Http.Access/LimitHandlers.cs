@@ -21,7 +21,7 @@ internal sealed class RateLimitHandler(LimitSettings settings) : IPhaseHandler
             return new ValueTask<PhaseResult>(PhaseResult.Next);
         }
 
-        long now = Environment.TickCount64;
+        long now = PreciseTime.Milliseconds;
         long delay = 0;
         exchange.RateLimit = LimitStatus.Passed;
         Span<UInt128> keys = stackalloc UInt128[Math.Min(_limits.Length, 16)];

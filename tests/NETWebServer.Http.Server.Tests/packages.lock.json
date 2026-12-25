@@ -169,6 +169,7 @@
           "NETWebServer.Logging": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
+          "NETWebServer.Platform": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )",
           "NETWebServer.Protocols.Preface": "[0.1.0, )"
         }

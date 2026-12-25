@@ -102,6 +102,8 @@ internal sealed class AppBackend : IAsyncDisposable
 
     private async Task ServeAsync(TcpClient client)
     {
+        // A TcpClient that was closed has no socket any more.
+        Socket socket = client.Client;
         using CancellationTokenRegistration stop = _stop.Token.Register(client.Dispose);
         try
         {
@@ -125,7 +127,7 @@ internal sealed class AppBackend : IAsyncDisposable
             while (_kind == AppKind.Memcached);
 
             // As real servers do: no reset if the other side has sent more than was read.
-            client.Client.Shutdown(SocketShutdown.Send);
+            socket.Shutdown(SocketShutdown.Send);
             byte[] rest = new byte[4096];
             while (await stream.ReadAsync(rest) > 0)
             {
