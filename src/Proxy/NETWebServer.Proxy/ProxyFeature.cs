@@ -8,7 +8,7 @@ namespace NETWebServer.Proxy;
 /// <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c>, <c>php_pool</c> and what belongs to them.</summary>
 public sealed class ProxyFeature : IHttpFeature
 {
-    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. PhpPoolSettings.Directives, .. UpstreamConfig.Directives, .. ResolverConfig.Directives];
+    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. PhpPoolSettings.Directives, .. UpstreamConfig.Directives, .. HealthMatch.Directives, .. ResolverConfig.Directives];
 
     public void UseDocument(ConfigDocument document, ConfigScope root)
     {
@@ -51,7 +51,7 @@ public sealed class ProxyFeature : IHttpFeature
                 UpstreamConfig config = block.Get<UpstreamConfig>();
                 config.Check(block, errors);
                 ConfigDirective directive = block.Directive!;
-                var group = new GroupUse(config.Build(directive.Arg(0), block.Get<ResolverConfig>().Resolver));
+                var group = new GroupUse(config.Build(directive.Arg(0), block, upstreams, errors), config.Key, config.Sticky);
                 if (!upstreams.TryAdd(group))
                 {
                     errors.Add(new ConfigProblem(directive.Location, $"upstream \"{directive.Arg(0)}\" exists already"));

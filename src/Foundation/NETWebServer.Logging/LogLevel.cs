@@ -80,6 +80,8 @@ public enum LogEvent
     UpstreamFailed = 4000,
     UpstreamUnavailable = 4001,
     UpstreamNotResolved = 4002,
+    UpstreamRecovered = 4003,
+    RetriesRefused = 4004,
 
     /// <summary>Something that an application wrote to its error output.</summary>
     ApplicationMessage = 4010,

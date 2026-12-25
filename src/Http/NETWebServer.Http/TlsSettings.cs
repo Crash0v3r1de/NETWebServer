@@ -85,7 +85,13 @@ public sealed class TlsSettings : IConfigSettings
     public static string KeyPath(DirectiveContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        string path = context.Document.ResolveConfigPath(context.Arg(0));
+        return KeyPath(context, context.Document.ResolveConfigPath(context.Arg(0)));
+    }
+
+    /// <summary>Checks a file with a secret, and reports it if others can read it. Returns the path.</summary>
+    public static string KeyPath(DirectiveContext context, string path)
+    {
+        ArgumentNullException.ThrowIfNull(context);
         try
         {
             switch (KeyFile.ExposureOf(path))

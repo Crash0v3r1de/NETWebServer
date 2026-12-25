@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.Proxy.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />

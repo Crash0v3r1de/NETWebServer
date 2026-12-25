@@ -124,7 +124,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         && _requests < Peer.Group.Settings.RequestsPerConnection
         && Environment.TickCount64 - _openedAt < Peer.Group.Settings.MaxAge.TotalMilliseconds;
 
-    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap)
+    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap, EndPoint? address = null)
     {
         if (!services.Budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
         {
@@ -132,7 +132,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         }
 
         long started = Environment.TickCount64;
-        (Transport? opened, UpstreamProblem problem, string? reason) = await ConnectAsync(peer.Address, services.Timers, timeoutMs).ConfigureAwait(false);
+        (Transport? opened, UpstreamProblem problem, string? reason) = await ConnectAsync(address ?? peer.Address, services.Timers, timeoutMs).ConfigureAwait(false);
         if (opened is not { } transport)
         {
             services.Budget.Release(MemoryUse.Connections, BytesPerConnection);

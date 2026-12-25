@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
 using NETWebServer.Core;
@@ -42,7 +43,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     }
 
     private readonly RequestBody _body = new();
-    private readonly List<Peer> _tried = [];
+    private readonly Choice _choice = new();
     private readonly Lock _watchLock = new();
     private TimerNode? _watch;
     private bool _isWatching;
@@ -56,7 +57,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     private UpstreamConnection? _connection;
 
     // Where the request goes.
-    private UpstreamGroup _group = null!;
+    private GroupUse _use = null!;
     private TlsClient? _tls;
     private string _tlsName = "";
 
@@ -97,9 +98,10 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         _body.Dispose();
         _exchange = null!;
         _settings = null!;
-        _group = null!;
+        _use = null!;
         _tls = null;
-        _tried.Clear();
+        _choice.Reset();
+        StickyStatus = default;
         Array.Clear(_attempts, 0, _attemptCount);
         _attemptCount = 0;
         _fixedBody = default;
@@ -114,13 +116,14 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     public async ValueTask<PhaseResult> RunAsync(ProxySettings settings)
     {
         _settings = settings;
-        _tried.Clear();
+        _choice.Reset();
         if (settings.App is { } app && RefuseEarly(app))
         {
             return PhaseResult.Done;
         }
 
         ReadOnlyMemory<byte> dynamicUri = FindTarget();
+        PrepareChoice();
 
         // memcached would take a body for more commands.
         bool sendsBody = settings.PassBody && settings.Body is null && settings.App?.Key is null && !_exchange.IsMethodReplaced;
@@ -149,6 +152,50 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
     // --- Choosing servers ---
 
+    /// <summary>How the client's cookie was used: <c>NEW</c> without one, <c>HIT</c>, or <c>MISS</c> if its server cannot be used.</summary>
+    public ReadOnlyMemory<byte> StickyStatus { get; private set; }
+
+    /// <summary>Gives the group what it needs to find the same server again.</summary>
+    private void PrepareChoice()
+    {
+        StickyStatus = default;
+        if (_use.Key is { } key)
+        {
+            _choice.Key = key.Evaluate(_exchange);
+        }
+        else if (_use.Settings.Method == BalancingMethod.ClientAddress)
+        {
+            // Neighbours in an IPv4 network of 256 addresses stay together, as in nginx.
+            Span<byte> address = stackalloc byte[16];
+            BinaryPrimitives.WriteUInt128BigEndian(address, _exchange.Client.Address);
+            _choice.Key = _exchange.Store(_exchange.Client.IsIPv4 ? address[12..15] : address);
+        }
+
+        if (_use.Sticky is { } sticky)
+        {
+            _choice.Token = sticky.Find(_exchange);
+        }
+    }
+
+    private void SetStickyCookie(Peer peer)
+    {
+        if (_use.Sticky is not { } sticky)
+        {
+            return;
+        }
+
+        bool isSame = _choice.BelongsTo(peer);
+        StickyStatus = isSame ? Hit : _choice.Token.IsEmpty ? New : Miss;
+        if (!isSame || sticky.Expires is not null)
+        {
+            sticky.Set(_exchange, peer);
+        }
+    }
+
+    private static readonly ReadOnlyMemory<byte> Hit = "HIT"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> New = "NEW"u8.ToArray();
+    private static readonly ReadOnlyMemory<byte> Miss = "MISS"u8.ToArray();
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<PhaseResult> TryServersAsync(bool sendsBody)
     {
@@ -156,20 +203,19 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         int answer = 0;
         while (true)
         {
-            Peer? peer = await _group.SelectAsync(_tried).ConfigureAwait(false);
+            Peer? peer = await _use.Group.SelectAsync(_choice).ConfigureAwait(false);
             if (peer is null)
             {
                 if (answer == 0)
                 {
-                    answer = _group.BusyStatus;
+                    answer = _use.Group.BusyStatus;
                     Log(LogLevel.Error, answer == 503 ? "every worker is busy, and the queue is full or the wait was too long" : "no server can take the request", null);
                 }
 
                 break;
             }
 
-            _tried.Add(peer);
-            bool last = (_settings.MaxTries > 0 && _tried.Count >= _settings.MaxTries)
+            bool last = (_settings.MaxTries > 0 && _choice.Tried.Count >= _settings.MaxTries)
                 || (_settings.TriesTimeoutMs > 0 && Environment.TickCount64 - started >= _settings.TriesTimeoutMs);
             (PhaseResult? done, answer) = await TryAsync(peer, sendsBody, last).ConfigureAwait(false);
             if (done is not null)
@@ -194,6 +240,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     private async ValueTask<(PhaseResult? Done, int Answer)> TryAsync(Peer peer, bool sendsBody, bool last)
     {
         bool failed = false;
+        bool? isError = null;
         bool finished = false;
         long started = Environment.TickCount64;
         int index = AddAttempt(peer);
@@ -249,7 +296,8 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 }
 
                 failed = connection.Problem != UpstreamProblem.NoMemory;
-                _retry = MayRetry(FlagOf(connection.Problem), wasSent: connection.BytesSent > 0);
+                _retry = MayRetry(FlagOf(connection.Problem), wasSent: connection.BytesSent > 0) && _use.Group.HasOther(_choice)
+                    && (connection.BytesSent == 0 || last || _use.Group.TryRetry());
                 Log(LogLevel.Error, connection.Reason! + HintFor(connection), peer);
                 return (null, _attempts[index].Status = StatusOf(connection.Problem));
             }
@@ -257,15 +305,17 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             int status = _connection.Response.Status;
             _attempts[index].Status = status;
             _attempts[index].HeadMs = Environment.TickCount64 - started;
+            isError = status is 500 or 502 or 503 or 504;
             NextUpstream flag = FlagOf(status);
-            if (flag != NextUpstream.None && !last && _settings.Next.HasFlag(flag) && MayRetry(flag, wasSent: true) && _group.HasOther(_tried))
+            if (flag != NextUpstream.None && !last && _settings.Next.HasFlag(flag) && MayRetry(flag, wasSent: true) && _use.Group.HasOther(_choice)
+                && _use.Group.TryRetry())
             {
                 failed = status is not (403 or 404);
                 _retry = true;
                 return (null, status);
             }
 
-            PhaseResult passed = await PassOnAsync(_connection).ConfigureAwait(false);
+            PhaseResult passed = await PassOnAsync(_connection, peer).ConfigureAwait(false);
             finished = _connection.IsBodyDone && _connection.Problem == UpstreamProblem.None;
             return (passed, 0);
         }
@@ -287,7 +337,8 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 used.Finish(finished && _mayKeep);
             }
 
-            _group.Release(peer, failed);
+            Attempt attempt = _attempts[index];
+            _use.Group.Release(_choice, peer, new Outcome(failed, failed ? true : isError, attempt.HeadMs, attempt.ResponseMs));
         }
     }
 
@@ -333,7 +384,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         if (_settings.DynamicTarget is null)
         {
             Target = _settings.Target!;
-            _group = _settings.Servers!.Group;
+            _use = _settings.Servers!;
         }
         else
         {
@@ -346,7 +397,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 throw new HttpFailure(500, "the variables for the server behind the proxy make an address that is not valid");
             }
 
-            _group = _settings.Upstreams.FindDynamic(Target.Host, Target.Port, Target.DefaultPort, _settings.Resolver)
+            _use = _settings.Upstreams.FindDynamic(Target.Host, Target.Port, Target.DefaultPort, _settings.Resolver)
                 ?? throw new HttpFailure(503, "too many different addresses of servers come from variables");
             uri = text[^Target.Uri.Length..];
         }
@@ -737,7 +788,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
     // --- Response ---
 
-    private async ValueTask<PhaseResult> PassOnAsync(UpstreamConnection connection)
+    private async ValueTask<PhaseResult> PassOnAsync(UpstreamConnection connection, Peer peer)
     {
         // The request is not sent again from here on. A slow client may keep the rest waiting for long.
         _head.Return();
@@ -779,6 +830,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         try
         {
             CopyHeaders(connection);
+            SetStickyCookie(peer);
             if (_settings.App is { Key: not null } memcached)
             {
                 DescribeValue(memcached, connection);
@@ -1068,7 +1120,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         {
             string server = peer is null ? "" : $" {Encoding.UTF8.GetString(peer.Name.Span)}";
             log.Write(level, LogEvent.UpstreamFailed,
-                $"\"{_group.Name}\"{server}: {problem}, client {_exchange.Client}, request \"{Encoding.Latin1.GetString(_exchange.MethodName)} {Encoding.Latin1.GetString(_exchange.RawTarget)}\"");
+                $"\"{_use.Settings.Name}\"{server}: {problem}, client {_exchange.Client}, request \"{Encoding.Latin1.GetString(_exchange.MethodName)} {Encoding.Latin1.GetString(_exchange.RawTarget)}\"");
         }
     }
 }

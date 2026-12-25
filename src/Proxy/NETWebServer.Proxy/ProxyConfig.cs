@@ -211,27 +211,7 @@ internal class ProxyConfig : IConfigSettings
             errors.Add(new ConfigProblem(_pass.Location, "\"proxy_pass\" cannot have a path in a location with a regular expression or a name, because it is not clear what the path would replace"));
         }
 
-        TlsClient? tls = null;
-        if (target?.IsSecure ?? MayBeSecure)
-        {
-            try
-            {
-                tls = upstreams.FindTls(new TlsClientSettings
-                {
-                    Protocols = _protocols!.Value,
-                    Verify = _verify!.Value,
-                    AuthorityFile = _authorities,
-                    VerificationDepth = _depth,
-                    AllowResume = _resume!.Value,
-                    CertificateFile = _certificate,
-                    KeyFile = _key,
-                });
-            }
-            catch (TlsConfigurationException e)
-            {
-                errors.Add(new ConfigProblem(_pass.Location, e.Message));
-            }
-        }
+        TlsClient? tls = target?.IsSecure ?? MayBeSecure ? LoadTls(upstreams, _pass, errors) : null;
 
         if (_requestBuffering!.Value || app is not null)
         {
@@ -278,6 +258,29 @@ internal class ProxyConfig : IConfigSettings
         };
 
         ValueTemplate? Find(string name) => _headers.Find(h => Special(h) == name)?.Value;
+    }
+
+    /// <summary>Loads what the <c>proxy_ssl_*</c> lines name. Reports an error and returns null if that fails.</summary>
+    public TlsClient? LoadTls(UpstreamSet upstreams, ConfigDirective line, List<ConfigProblem> errors)
+    {
+        try
+        {
+            return upstreams.FindTls(new TlsClientSettings
+            {
+                Protocols = _protocols!.Value,
+                Verify = _verify!.Value,
+                AuthorityFile = _authorities,
+                VerificationDepth = _depth,
+                AllowResume = _resume!.Value,
+                CertificateFile = _certificate,
+                KeyFile = _key,
+            });
+        }
+        catch (TlsConfigurationException e)
+        {
+            errors.Add(new ConfigProblem(line.Location, e.Message));
+            return null;
+        }
     }
 
     /// <summary>The name of a header that is not simply sent, or null.</summary>

@@ -51,6 +51,12 @@ internal static class ProxyVariables
         Add(variables, "upstream_response_length", static (in a, ref w) => Number(a.BodyBytes, ref w));
         Add(variables, "upstream_bytes_received", static (in a, ref w) => Number(a.BytesReceived, ref w));
         Add(variables, "upstream_bytes_sent", static (in a, ref w) => Number(a.BytesSent, ref w));
+        variables.Define("upstream_sticky_status", static (e, ref w) =>
+        {
+            ReadOnlySpan<byte> status = Of(e) is { } request ? request.StickyStatus.Span : default;
+            w.Append(status);
+            return !status.IsEmpty;
+        });
         variables.DefineFamily(HeaderFamily, static name =>
         {
             byte[] header = Encoding.ASCII.GetBytes(name.Replace('_', '-'));

@@ -1,6 +1,6 @@
 # NETWebServer.Proxy
 
-Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `resolver`, `X-Accel-Redirect`, WebSocket. The folder `Apps` holds what is different for FastCGI, uwsgi, SCGI and memcached; everything else is shared with HTTP. How to use them is in `docs/application-backends.md`.
+Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `match`, `resolver`, `X-Accel-Redirect`, WebSocket. The folder `Apps` holds what is different for FastCGI, uwsgi, SCGI and memcached; everything else is shared with HTTP. How to use them is in `docs/application-backends.md`, and balancing in `docs/load-balancing.md`.
 
 - **Input trusted:** the configuration. Both the client's request and the other server's response are untrusted.
 - **Nothing is copied through as bytes.** The request head is written new from what was parsed (`ProxyRequest.WriteHead`). Length, encoding and connection headers are always made here from what is really sent, so both servers agree where a request ends.

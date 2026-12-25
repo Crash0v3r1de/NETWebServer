@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net.Tls;
@@ -12,6 +13,9 @@ public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, Error
     public ZoneRegistry Zones { get; } = new(Budget);
 
     public ServerMetrics Metrics { get; } = new();
+
+    /// <summary>Random bytes that nobody else knows, for proofs that are given to clients. They end with the process.</summary>
+    public ReadOnlyMemory<byte> Secret { get; } = RandomNumberGenerator.GetBytes(32);
 
     /// <summary>Limits the TLS handshakes of all listeners together.</summary>
     public HandshakeGate Handshakes { get; } = new(Math.Clamp(Environment.ProcessorCount * 64, 256, 4096));

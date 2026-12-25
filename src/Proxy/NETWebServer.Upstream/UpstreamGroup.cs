@@ -3,25 +3,42 @@ using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
+using NETWebServer.Upstream.Balancing;
 
 namespace NETWebServer.Upstream;
 
 /// <summary>Numbers about one server address, for monitoring.</summary>
-public readonly record struct PeerStatistics(string Server, int Active, int Idle, long Requests, long Failures, bool IsAvailable);
+/// <param name="Server">Its address.</param>
+/// <param name="Active">Requests in progress.</param>
+/// <param name="Idle">Connections that wait for a request.</param>
+/// <param name="Requests">All requests so far.</param>
+/// <param name="Failures">Those that it did not answer properly.</param>
+/// <param name="IsAvailable">Whether it gets new requests.</param>
+/// <param name="IsHealthy">What the last health checks have said.</param>
+/// <param name="IsOpen">Whether the circuit breaker keeps requests away.</param>
+public readonly record struct PeerStatistics(string Server, int Active, int Idle, long Requests, long Failures, bool IsAvailable, bool IsHealthy, bool IsOpen);
 
 /// <summary>
-/// Chooses a server for each request with nginx's smooth weighted round robin, and keeps idle
-/// connections for later requests.
+/// Chooses a server for each request, remembers which servers work, and keeps idle connections for
+/// later requests.
 /// </summary>
 public sealed class UpstreamGroup : IDisposable
 {
     /// <summary>How long old addresses are used after their time while new ones are looked up.</summary>
     private const long MaxStaleMs = 60_000;
 
+    private static readonly TimeSpan RetryWindow = TimeSpan.FromSeconds(10);
+
     private readonly Lock _lock = new();
     private readonly UpstreamSettings _settings;
     private readonly bool _hasNames;
     private readonly LinkedList<Waiter> _queue = [];
+    private readonly Balancer _balancer;
+    private readonly HealthMonitor? _health;
+
+    // Requests, and among them those that were sent again.
+    private readonly RateWindow _retries = new(RetryWindow);
+    private long? _toldAboutRetries;
     private Peer[] _peers = [];
     private int _idle;
     private bool _disposed;
@@ -38,6 +55,18 @@ public sealed class UpstreamGroup : IDisposable
         Services = services;
         _hasNames = settings.Servers.Any(s => s.Address is null);
         _peers = [.. settings.Servers.Where(s => s.Address is not null).Select(s => new Peer(this, s, s.Address!))];
+        _balancer = Balancer.Create(this);
+        _balancer.SetPeers(_peers);
+        if (settings.HealthCheck is { } check)
+        {
+            _health = new HealthMonitor(this, check);
+            _health.SetPeers(_peers);
+            if (_hasNames)
+            {
+                // The checks should have found out what works before the first request comes.
+                _ = RefreshIfDue();
+            }
+        }
     }
 
     public string Name => _settings.Name;
@@ -63,6 +92,8 @@ public sealed class UpstreamGroup : IDisposable
         }
     }
 
+    internal IReadOnlyList<Peer> Peers => _peers;
+
     public IReadOnlyList<PeerStatistics> Statistics
     {
         get
@@ -71,49 +102,91 @@ public sealed class UpstreamGroup : IDisposable
             lock (_lock)
             {
                 return [.. _peers.Select(p => new PeerStatistics(
-                    System.Text.Encoding.UTF8.GetString(p.Name.Span), p.Active, p.Idle.Count, p.Requests, p.Failures, !p.Server.IsDown && !IsFailing(p, now)))];
+                    System.Text.Encoding.UTF8.GetString(p.Name.Span), p.Active, p.Idle.Count, p.Requests, p.Failures,
+                    !p.Server.IsDown && IsAvailable(p, now), p.IsHealthy, p.IsOpen))];
             }
         }
     }
+
+    /// <summary>Requests that were sent again in all time.</summary>
+    public long Retries { get; private set; }
+
+    /// <summary>Requests that were not sent again because there were too many already.</summary>
+    public long RefusedRetries { get; private set; }
 
     /// <summary>
     /// Chooses a server and counts a request for it. Every result must go to <see cref="Release"/>.
     /// Null means that no server can take the request.
     /// </summary>
-    /// <param name="tried">Servers that this request has already used. The caller adds the result.</param>
-    public ValueTask<Peer?> SelectAsync(IReadOnlyList<Peer> tried)
+    /// <param name="choice">The request, with the servers that it has already used.</param>
+    public ValueTask<Peer?> SelectAsync(Choice choice)
     {
-        ArgumentNullException.ThrowIfNull(tried);
+        ArgumentNullException.ThrowIfNull(choice);
         LastUsed = Environment.TickCount64;
-        return _hasNames && RefreshIfDue() is { } wait ? WaitThenSelectAsync(wait, tried) : SelectNow(tried);
+        return _hasNames && RefreshIfDue() is { } wait ? WaitThenSelectAsync(wait, choice) : SelectNow(choice);
     }
 
     /// <summary>Whether there may be a server for another try.</summary>
-    public bool HasOther(IReadOnlyList<Peer> tried)
+    public bool HasOther(Choice choice)
     {
+        ArgumentNullException.ThrowIfNull(choice);
         long now = Environment.TickCount64;
         lock (_lock)
         {
-            return Array.Exists(_peers, p => !p.Server.IsDown && !Contains(tried, p) && !IsFailing(p, now));
+            return Array.Exists(_peers, p => p.Server is { IsDown: false, IsDraining: false } && !choice.HasTried(p) && IsAvailable(p, now));
         }
     }
 
-    /// <summary>Tells how a request to a server ended. The connection must already be kept or closed.</summary>
-    /// <param name="peer">From <see cref="SelectAsync"/>.</param>
-    /// <param name="failed">Whether the server is to blame for a failure.</param>
-    public void Release(Peer peer, bool failed)
+    /// <summary>
+    /// Asks whether a request that a server may already have worked on can be sent to another one.
+    /// The budget keeps a failure of one server from becoming too much work for the others.
+    /// </summary>
+    public bool TryRetry()
     {
-        ArgumentNullException.ThrowIfNull(peer);
-        bool turnedOff = false;
-        Waiter? served = null;
-        Peer? next = null;
+        bool tell;
+        long now = Environment.TickCount64;
         lock (_lock)
         {
+            _retries.Advance(now);
+            if (_settings.RetryBudget is not { } budget || _retries.Marked < budget.Minimum + ((long)_retries.All * budget.Percent / 100))
+            {
+                _retries.Add(now, 0, 1);
+                Retries++;
+                return true;
+            }
+
+            RefusedRetries++;
+            tell = _toldAboutRetries is not { } last || now - last > RetryWindow.TotalMilliseconds;
+            _toldAboutRetries = tell ? now : _toldAboutRetries;
+        }
+
+        if (tell)
+        {
+            Services.Log.Write(LogLevel.Warning, LogEvent.RetriesRefused,
+                $"\"{Name}\" has sent as many requests again as \"retry_budget\" allows; failed requests are answered with an error until there are fewer");
+        }
+
+        return false;
+    }
+
+    /// <summary>Tells how a request to a server ended. The connection must already be kept or closed.</summary>
+    /// <param name="choice">The request.</param>
+    /// <param name="peer">From <see cref="SelectAsync"/>.</param>
+    /// <param name="outcome">How it went.</param>
+    public void Release(Choice choice, Peer peer, Outcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(choice);
+        ArgumentNullException.ThrowIfNull(peer);
+        string? news = null;
+        LogLevel level = LogLevel.Warning;
+        List<(Waiter, Peer)>? served;
+        lock (_lock)
+        {
+            long now = Environment.TickCount64;
             peer.Active--;
             UpstreamServer server = peer.Server;
-            if (failed)
+            if (outcome.IsFailure)
             {
-                long now = Environment.TickCount64;
                 peer.Failures++;
                 peer.Fails++;
                 peer.FailedAt = now;
@@ -121,33 +194,216 @@ public sealed class UpstreamGroup : IDisposable
                 if (server.MaxFails > 0)
                 {
                     peer.EffectiveWeight = Math.Max(peer.EffectiveWeight - Math.Max(server.Weight / server.MaxFails, 1), 0);
-                    turnedOff = peer.Fails == server.MaxFails && _peers.Length > 1;
+                    if (peer.Fails == server.MaxFails && _peers.Length > 1)
+                    {
+                        news = $"has failed {server.MaxFails} times and is not used for {server.FailTimeout.TotalSeconds:0.###} s";
+                    }
                 }
             }
             else if (peer.FailedAt < peer.CheckedAt)
             {
                 // It was tried again after its last failure, and works.
+                if (peer.Fails >= server.MaxFails && server.MaxFails > 0)
+                {
+                    StartSlowly(peer, now);
+                }
+
                 peer.Fails = 0;
             }
 
-            for (LinkedListNode<Waiter>? node = _queue.First; node is not null; node = node.Next)
+            if (outcome is { IsError: false, HeadMs: >= 0 })
             {
-                if (Pick(node.Value.Tried, out _) is { } free)
-                {
-                    _queue.Remove(node);
-                    served = node.Value;
-                    next = free;
-                    break;
-                }
+                bool untilHead = _settings.Method is BalancingMethod.LeastTimeToHead or BalancingMethod.RandomLeastTimeToHead;
+                LeastTime.Measure(peer, untilHead ? outcome.HeadMs : outcome.TotalMs, now);
+            }
+
+            if (peer.Errors is not null)
+            {
+                news = Judge(peer, choice.IsTrial, outcome.IsError, now, ref level) ?? news;
+            }
+
+            choice.IsTrial = false;
+            served = ServeQueue(now);
+        }
+
+        served?.ForEach(s => s.Item1.Finish(Services.Timers, s.Item2));
+        if (news is not null)
+        {
+            Tell(level, peer, news);
+        }
+    }
+
+    /// <summary>Tells the result of a health check.</summary>
+    /// <param name="peer">The server.</param>
+    /// <param name="problem">What is wrong, or null.</param>
+    internal void Report(Peer peer, string? problem)
+    {
+        HealthCheckSettings check = _settings.HealthCheck!;
+        List<(Waiter, Peer)>? served;
+        lock (_lock)
+        {
+            bool isGood = problem is null;
+            if (isGood == peer.IsHealthy)
+            {
+                peer.OppositeChecks = 0;
+                return;
+            }
+
+            if (++peer.OppositeChecks < (isGood ? check.Passes : check.Fails))
+            {
+                return;
+            }
+
+            peer.OppositeChecks = 0;
+            peer.IsHealthy = isGood;
+            if (isGood)
+            {
+                // The checks have the last word, so older failures are forgotten.
+                long now = Environment.TickCount64;
+                peer.Fails = 0;
+                peer.EffectiveWeight = peer.Server.Weight;
+                StartSlowly(peer, now);
+            }
+
+            served = ServeQueue(Environment.TickCount64);
+        }
+
+        served?.ForEach(s => s.Item1.Finish(Services.Timers, s.Item2));
+        Tell(problem is null ? LogLevel.Notice : LogLevel.Error, peer, problem is null ? "has passed its health check and is used" : $"is not used, because it failed its health check: {problem}");
+    }
+
+    private void Tell(LogLevel level, Peer peer, string news) => Services.Log.Write(
+        level, level == LogLevel.Notice ? LogEvent.UpstreamRecovered : LogEvent.UpstreamUnavailable, $"server {Text(peer)} in \"{Name}\" {news}");
+
+    // --- What is known about servers. The lock is held. ---
+
+    /// <summary>Whether a balancing method may choose a server.</summary>
+    /// <param name="peer">The server.</param>
+    /// <param name="choice">The request.</param>
+    /// <param name="now">The current time.</param>
+    /// <param name="busy">Set if it could be chosen if it had fewer requests.</param>
+    internal bool CanUse(Peer peer, Choice choice, long now, ref bool busy) =>
+        !peer.Server.IsDraining && CanUseWhileDraining(peer, choice, now, ref busy);
+
+    private bool CanUseWhileDraining(Peer peer, Choice choice, long now, ref bool busy)
+    {
+        if (peer.Server.IsDown || choice.HasTried(peer) || !IsAvailable(peer, now))
+        {
+            return false;
+        }
+
+        bool isFull = peer.Server.MaxConnections > 0 && peer.Active >= peer.Server.MaxConnections;
+        busy |= isFull;
+        return !isFull;
+    }
+
+    private bool IsAvailable(Peer peer, long now) =>
+        peer.IsHealthy && !IsFailing(peer, now) && (!peer.IsOpen || (now >= peer.OpenUntil && !peer.HasTrial));
+
+    private static void StartSlowly(Peer peer, long now) => peer.RampStart = peer.Server.SlowStart > TimeSpan.Zero ? now : 0;
+
+    /// <summary>The circuit breaker. Returns what to write to the log if it has changed.</summary>
+    private string? Judge(Peer peer, bool isTrial, bool? isError, long now, ref LogLevel level)
+    {
+        CircuitBreakerSettings breaker = _settings.Breaker!;
+        RateWindow errors = peer.Errors!;
+        if (peer.IsOpen)
+        {
+            // Requests from before it opened say nothing new.
+            if (!isTrial)
+            {
+                return null;
+            }
+
+            peer.HasTrial = false;
+            if (isError is null)
+            {
+                return null;
+            }
+
+            if (isError.Value && MayEject(peer, now))
+            {
+                return Open("still answers with errors");
+            }
+
+            peer.IsOpen = false;
+            peer.ClosedAt = now;
+            errors.Clear();
+            StartSlowly(peer, now);
+            level = LogLevel.Notice;
+            return "is used again";
+        }
+
+        if (isError is null)
+        {
+            return null;
+        }
+
+        errors.Add(now, 1, isError.Value ? 1 : 0);
+        if (!isError.Value || errors.All < breaker.MinRequests || (long)errors.Marked * 100 < (long)errors.All * breaker.ErrorPercent || !MayEject(peer, now))
+        {
+            return null;
+        }
+
+        if (now - peer.ClosedAt > breaker.OpenTime.TotalMilliseconds * 10)
+        {
+            peer.Openings = 0;
+        }
+
+        return Open($"has failed {errors.Marked} of {errors.All} requests");
+
+        string Open(string reason)
+        {
+            // Two, four and at most eight times as long if it did not help.
+            TimeSpan time = breaker.OpenTime * (1 << Math.Min(peer.Openings, 3));
+            peer.Openings++;
+            peer.IsOpen = true;
+            peer.HasTrial = false;
+            peer.OpenUntil = now + (long)time.TotalMilliseconds;
+            errors.Clear();
+            return $"{reason} and is not used for {time.TotalSeconds:0.###} s";
+        }
+    }
+
+    /// <summary>Whether enough servers are left without this one. Overloading the others would help nobody.</summary>
+    private bool MayEject(Peer peer, long now)
+    {
+        int all = 0;
+        int missing = 1;
+        foreach (Peer other in _peers)
+        {
+            if (other.Server.IsBackup == peer.Server.IsBackup && other.Server is { IsDown: false, IsDraining: false })
+            {
+                all++;
+                missing += other != peer && (other.IsOpen || !IsAvailable(other, now)) ? 1 : 0;
             }
         }
 
-        served?.Finish(Services.Timers, next);
-        if (turnedOff)
+        return missing * 100 <= all * _settings.Breaker!.MaxEjectedPercent;
+    }
+
+    /// <summary>Finds servers for the requests that wait. The caller tells them after it has left the lock.</summary>
+    private List<(Waiter Waiter, Peer Peer)>? ServeQueue(long now)
+    {
+        List<(Waiter, Peer)>? served = null;
+        for (LinkedListNode<Waiter>? node = _queue.First; node is not null;)
         {
-            Services.Log.Write(LogLevel.Warning, LogEvent.UpstreamUnavailable,
-                $"server {Text(peer)} in \"{Name}\" has failed {peer.Server.MaxFails} times and is not used for {peer.Server.FailTimeout.TotalSeconds:0.###} s");
+            LinkedListNode<Waiter>? next = node.Next;
+            if (Pick(node.Value.Choice, now, out _) is { } peer)
+            {
+                _queue.Remove(node);
+                (served ??= []).Add((node.Value, peer));
+            }
+            else if (node.Value.Choice.Tried.Count == 0)
+            {
+                // It could have used any server, so the others need not ask.
+                break;
+            }
+
+            node = next;
         }
+
+        return served;
     }
 
     /// <summary>Closes the idle connections. Requests in progress go on.</summary>
@@ -169,6 +425,7 @@ public sealed class UpstreamGroup : IDisposable
             _queue.Clear();
         }
 
+        _health?.Dispose();
         idle.ForEach(c => c.Dispose());
         waiting.ForEach(w => w.Finish(Services.Timers, null));
     }
@@ -256,20 +513,26 @@ public sealed class UpstreamGroup : IDisposable
 
     // --- Choosing ---
 
-    private async ValueTask<Peer?> WaitThenSelectAsync(Task wait, IReadOnlyList<Peer> tried)
+    private async ValueTask<Peer?> WaitThenSelectAsync(Task wait, Choice choice)
     {
         await wait.ConfigureAwait(false);
-        return await SelectNow(tried).ConfigureAwait(false);
+        return await SelectNow(choice).ConfigureAwait(false);
     }
 
-    private ValueTask<Peer?> SelectNow(IReadOnlyList<Peer> tried)
+    private ValueTask<Peer?> SelectNow(Choice choice)
     {
         Waiter waiter;
+        long now = Environment.TickCount64;
         lock (_lock)
         {
+            if (choice.Tried.Count == 0)
+            {
+                _retries.Add(now, 1, 0);
+            }
+
             // Those who already wait come first.
             bool busy = _queue.Count > 0;
-            if (!busy && Pick(tried, out busy) is { } peer)
+            if (!busy && Pick(choice, now, out busy) is { } peer)
             {
                 return new ValueTask<Peer?>(peer);
             }
@@ -279,7 +542,7 @@ public sealed class UpstreamGroup : IDisposable
                 return new ValueTask<Peer?>((Peer?)null);
             }
 
-            waiter = new Waiter(this, tried);
+            waiter = new Waiter(this, choice);
             _queue.AddLast(waiter);
         }
 
@@ -287,75 +550,48 @@ public sealed class UpstreamGroup : IDisposable
         return new ValueTask<Peer?>(waiter.Task);
     }
 
-    private Peer? Pick(IReadOnlyList<Peer> tried, out bool busy)
+    /// <summary>Chooses a server and counts the request. The lock is held.</summary>
+    private Peer? Pick(Choice choice, long now, out bool busy)
     {
         busy = false;
-        return Pick(tried, backup: false, ref busy) ?? Pick(tried, backup: true, ref busy);
+        Peer? peer = FindOwn(choice, now) ?? _balancer.Pick(choice, now, ref busy);
+        if (peer is null)
+        {
+            return null;
+        }
+
+        peer.Active++;
+        peer.Requests++;
+        choice.Add(peer);
+        if (now - peer.CheckedAt > peer.Server.FailTimeout.TotalMilliseconds)
+        {
+            peer.CheckedAt = now;
+        }
+
+        choice.IsTrial = peer.IsOpen;
+        peer.HasTrial |= peer.IsOpen;
+        return peer;
     }
 
-    private Peer? Pick(IReadOnlyList<Peer> tried, bool backup, ref bool busy)
+    /// <summary>The server that the client belongs to, if it can be used.</summary>
+    private Peer? FindOwn(Choice choice, long now)
     {
-        long now = Environment.TickCount64;
-        Peer? best = null;
-        int total = 0;
-        foreach (Peer peer in _peers)
+        bool busy = false;
+        foreach (Peer peer in _settings.IsSticky && !choice.Token.IsEmpty ? _peers : [])
         {
-            UpstreamServer server = peer.Server;
-            if (server.IsBackup != backup || server.IsDown || Contains(tried, peer) || IsFailing(peer, now))
+            if (choice.BelongsTo(peer))
             {
-                continue;
-            }
-
-            if (server.MaxConnections > 0 && peer.Active >= server.MaxConnections)
-            {
-                busy = true;
-                continue;
-            }
-
-            peer.CurrentWeight += peer.EffectiveWeight;
-            total += peer.EffectiveWeight;
-            if (peer.EffectiveWeight < server.Weight)
-            {
-                peer.EffectiveWeight++;
-            }
-
-            if (best is null || peer.CurrentWeight > best.CurrentWeight)
-            {
-                best = peer;
+                return CanUseWhileDraining(peer, choice, now, ref busy) ? peer : null;
             }
         }
 
-        if (best is not null)
-        {
-            best.CurrentWeight -= total;
-            best.Active++;
-            best.Requests++;
-            if (now - best.CheckedAt > best.Server.FailTimeout.TotalMilliseconds)
-            {
-                best.CheckedAt = now;
-            }
-        }
-
-        return best;
+        return null;
     }
 
     /// <summary>A server that is alone is always tried, because there is nothing better.</summary>
     private bool IsFailing(Peer peer, long now) =>
         _peers.Length > 1 && peer.Server.MaxFails > 0 && peer.Fails >= peer.Server.MaxFails
         && now - peer.CheckedAt <= peer.Server.FailTimeout.TotalMilliseconds;
-
-    private static bool Contains(IReadOnlyList<Peer> tried, Peer peer)
-    {
-        for (int i = 0; i < tried.Count; i++)
-        {
-            if (ReferenceEquals(tried[i], peer))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     private void GiveUp(Waiter waiter)
     {
@@ -433,6 +669,16 @@ public sealed class UpstreamGroup : IDisposable
             // Servers that stay keep their connections and what is known about them.
             Peer[] old = _peers;
             _peers = [.. found.Select(f => Array.Find(old, p => p.Server == f.Server && p.Address.Equals(f.Address)) ?? new Peer(this, f.Server, f.Address))];
+            _balancer.SetPeers(_peers);
+            if (_wasResolved)
+            {
+                // A server that joins a busy group is new, unlike those of the first lookup.
+                foreach (Peer peer in _peers.Except(old))
+                {
+                    StartSlowly(peer, Environment.TickCount64);
+                }
+            }
+
             foreach (Peer peer in old.Except(_peers))
             {
                 peer.IsRemoved = true;
@@ -447,6 +693,7 @@ public sealed class UpstreamGroup : IDisposable
         }
 
         closed.ForEach(c => c.Dispose());
+        _health?.SetPeers(_peers);
     }
 
     private static string Text(Peer peer) => System.Text.Encoding.UTF8.GetString(peer.Name.Span);
@@ -456,15 +703,15 @@ public sealed class UpstreamGroup : IDisposable
     {
         private readonly UpstreamGroup _group;
 
-        public Waiter(UpstreamGroup group, IReadOnlyList<Peer> tried)
+        public Waiter(UpstreamGroup group, Choice choice)
             : base(TaskCreationOptions.RunContinuationsAsynchronously)
         {
             _group = group;
-            Tried = tried;
+            Choice = choice;
             Timer = new TimerNode(this);
         }
 
-        public IReadOnlyList<Peer> Tried { get; }
+        public Choice Choice { get; }
 
         public TimerNode Timer { get; }
 

@@ -4,6 +4,10 @@ Connections to the servers behind the proxy: finding their addresses, choosing o
 
 - **Input trusted:** none. Responses are parsed as strictly as requests, and a DNS answer counts only if it repeats the question.
 - **Limits enforced:** connections for each server, requests waiting for one, idle connections, size of a response head, informational responses before the real one, and a time limit for every wait.
+- **Choosing a server** (`Balancing`): the same choices as nginx, request by request. `tests/NETWebServer.Proxy.Tests/nginx-balancing.json` holds what nginx did. All methods ask `UpstreamGroup.CanUse`, so failures, health checks, the circuit breaker and limits mean the same everywhere.
+- **A server is left out** after `MaxFails` failures, by health checks (`Health`), or by the circuit breaker, which never takes out more than a set share of the servers.
+- **A request is sent again only within a budget,** so that one failure does not become too much work for the servers that are left.
+- **A sticky client proves its server with a token** that only this process, or whoever has the key file, can make. It says nothing about the address behind it.
 - **A connection is used again only if its last response ended exactly where its framing said.** Extra bytes, an error or a timeout close it. A waiting connection that has something to read is closed too, because nothing was asked for. Otherwise one client could get another client's response.
 - **A connection with TLS is shared only by requests with the same TLS settings and server name.**
 - **Servers that do not speak HTTP** get a `Translator`, which turns their answers into the CGI form of a response. Such a connection is never shared with HTTP requests.

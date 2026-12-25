@@ -12,6 +12,12 @@ python3 compare.py --nginx /usr/sbin/nginx --server <path to netwebserver>
 python3 compare_apps.py --nginx /usr/sbin/nginx --files /etc/nginx --server <path to netwebserver>
 ```
 
+`compare_balancing.py` compares which server each request goes to, for 18 groups of servers with different methods, weights and failures. With `--record ../NETWebServer.Proxy.Tests/nginx-balancing.json` it saves what nginx does for the unit tests:
+
+```
+python3 compare_balancing.py --nginx /usr/sbin/nginx --server <path to netwebserver>
+```
+
 They need Linux, Python 3 and any nginx from 1.24. Nothing has to be installed as root: the ports are above 1024.
 
 Every difference is printed. Those that are intended are listed in `EXPECTED` with the reason. The script fails if there is any other difference, or if an intended one has gone.

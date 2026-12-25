@@ -10,9 +10,15 @@ using NETWebServer.Upstream;
 namespace NETWebServer.Proxy;
 
 /// <summary>A group that a location uses. It exists once the configuration is active.</summary>
-internal sealed class GroupUse(UpstreamSettings settings)
+internal sealed class GroupUse(UpstreamSettings settings, ValueTemplate? key = null, StickyCookie? sticky = null)
 {
     private UpstreamGroup? _group;
+
+    /// <summary>What decides about the server, if the group balances by a key.</summary>
+    public ValueTemplate? Key { get; } = key;
+
+    /// <summary>The cookie that brings clients back to the same server, or null.</summary>
+    public StickyCookie? Sticky { get; } = sticky;
 
     public UpstreamSettings Settings { get; } = settings;
 
@@ -33,7 +39,7 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
 
     private readonly Dictionary<string, GroupUse> _blocks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, GroupUse> _addresses = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<(string, INameResolver), UpstreamGroup> _dynamic = [];
+    private readonly Dictionary<(string, INameResolver), GroupUse> _dynamic = [];
     private readonly Dictionary<TlsClientSettings, TlsClient> _tls = [];
     private readonly HashSet<string> _folders = [];
     private readonly List<PhpPool> _pools = [];
@@ -109,31 +115,31 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
     /// <param name="port">The port, or -1 if there was none.</param>
     /// <param name="defaultPort">The port of the scheme.</param>
     /// <param name="resolver">Looks up names.</param>
-    public UpstreamGroup? FindDynamic(string host, int port, int defaultPort, INameResolver resolver)
+    public GroupUse? FindDynamic(string host, int port, int defaultPort, INameResolver resolver)
     {
         if (port < 0)
         {
             if (_blocks.TryGetValue(host, out GroupUse? block))
             {
-                return block.Group;
+                return block;
             }
 
             port = defaultPort;
         }
 
         (string, INameResolver) key = ($"{host}:{port}".ToLowerInvariant(), resolver);
-        UpstreamGroup? unused = null;
+        GroupUse? unused = null;
         lock (_dynamic)
         {
-            if (_dynamic.TryGetValue(key, out UpstreamGroup? found))
+            if (_dynamic.TryGetValue(key, out GroupUse? found))
             {
                 return found;
             }
 
             if (_dynamic.Count >= MaxDynamic)
             {
-                ((string, INameResolver) oldKey, unused) = _dynamic.MinBy(g => g.Value.LastUsed);
-                if (Environment.TickCount64 - unused.LastUsed < DynamicIdleMs)
+                ((string, INameResolver) oldKey, unused) = _dynamic.MinBy(g => g.Value.Group.LastUsed);
+                if (Environment.TickCount64 - unused.Group.LastUsed < DynamicIdleMs)
                 {
                     return null;
                 }
@@ -142,7 +148,8 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
             }
 
             EndPoint? address = ProxyTarget.TryParseAddress(host, port);
-            found = new UpstreamGroup(new UpstreamSettings(key.Item1, [new UpstreamServer(key.Item1, address, host, port) { Resolver = resolver }]), _services!);
+            found = new GroupUse(new UpstreamSettings(key.Item1, [new UpstreamServer(key.Item1, address, host, port) { Resolver = resolver }]));
+            found.Activate(_services!);
             _dynamic.Add(key, found);
             unused?.Dispose();
             return found;
@@ -157,7 +164,7 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
             CreateFolder(folder);
         }
 
-        _services = new UpstreamServices(services.Buffers, services.Budget, services.Timers, services.Log);
+        _services = new UpstreamServices(services.Buffers, services.Budget, services.Timers, services.Log, services.Secret);
         foreach (GroupUse group in _blocks.Values.Concat(_addresses.Values))
         {
             group.Activate(_services);
@@ -179,7 +186,7 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
 
         lock (_dynamic)
         {
-            foreach (UpstreamGroup group in _dynamic.Values)
+            foreach (GroupUse group in _dynamic.Values)
             {
                 group.Dispose();
             }
@@ -230,7 +237,21 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
         Write("upstream_idle_connections", "gauge", "Open connections that wait for a request.", p => p.Idle);
         Write("upstream_available", "gauge", "1 if the server may get requests, 0 if it is down or has failed.", p => p.IsAvailable ? 1 : 0);
 
+        Write("upstream_healthy", "gauge", "0 if the server has failed its health checks.", p => p.IsHealthy ? 1 : 0);
+        Write("upstream_circuit_open", "gauge", "1 if the server gets no requests because it answered with errors.", p => p.IsOpen ? 1 : 0);
+        WriteGroups("upstream_retries_total", "Requests that were sent to another server after one may have worked on them.", g => g.Retries);
+        WriteGroups("upstream_retries_refused_total", "Requests that were not sent again because of the retry budget.", g => g.RefusedRetries);
+
         _monitor?.WriteMetrics(text);
+
+        void WriteGroups(string name, string help, Func<UpstreamGroup, double> value)
+        {
+            text.Begin(name, "counter", help);
+            foreach (GroupUse group in _blocks.Values.Concat(_addresses.Values).DistinctBy(g => g.Settings.Name))
+            {
+                text.Add(value(group.Group), ("upstream", group.Settings.Name));
+            }
+        }
 
         void Write(string name, string type, string help, Func<PeerStatistics, double> value)
         {

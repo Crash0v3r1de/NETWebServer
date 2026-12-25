@@ -1,4 +1,6 @@
+using System.Buffers.Text;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
@@ -17,6 +19,14 @@ public sealed class Peer
         Address = address;
         Name = Encoding.UTF8.GetBytes(address is System.Net.Sockets.UnixDomainSocketEndPoint ? $"unix:{address}" : address.ToString()!);
         EffectiveWeight = server.Weight;
+        IsHealthy = group.Settings.HealthCheck?.IsMandatory != true;
+        Errors = group.Settings.Breaker is { } breaker ? new RateWindow(breaker.Window) : null;
+        if (group.Settings.IsSticky)
+        {
+            // Keyed, so that clients can neither make one nor test which address is behind it.
+            byte[] proof = HMACSHA256.HashData((group.Settings.StickyKey ?? group.Services.Secret).Span, Encoding.UTF8.GetBytes($"sticky\n{group.Name}\n{address}"));
+            Token = Encoding.ASCII.GetBytes(Base64Url.EncodeToString(proof.AsSpan(0, 16)));
+        }
     }
 
     public UpstreamGroup Group { get; }
@@ -28,10 +38,13 @@ public sealed class Peer
     /// <summary>The address as text, for logs.</summary>
     public ReadOnlyMemory<byte> Name { get; }
 
+    /// <summary>What a client shows to be sent here again. Empty if the group does not do that.</summary>
+    public ReadOnlyMemory<byte> Token { get; }
+
     /// <summary>Requests in progress.</summary>
     internal int Active { get; set; }
 
-    internal int CurrentWeight { get; set; }
+    internal long CurrentWeight { get; set; }
 
     /// <summary>Lower than the configured weight for a while after failures.</summary>
     internal int EffectiveWeight { get; set; }
@@ -47,6 +60,39 @@ public sealed class Peer
     internal long Requests { get; set; }
 
     internal long Failures { get; set; }
+
+    /// <summary>When its share of requests began to grow, or zero if it has all of it.</summary>
+    internal long RampStart { get; set; }
+
+    // --- Health checks ---
+
+    internal bool IsHealthy { get; set; }
+
+    /// <summary>Checks in a row that say something else than <see cref="IsHealthy"/>.</summary>
+    internal int OppositeChecks { get; set; }
+
+    // --- Circuit breaker ---
+
+    internal RateWindow? Errors { get; }
+
+    /// <summary>Whether it gets no requests, except one at a time after <see cref="OpenUntil"/> to see if it works again.</summary>
+    internal bool IsOpen { get; set; }
+
+    internal long OpenUntil { get; set; }
+
+    internal bool HasTrial { get; set; }
+
+    /// <summary>How often in a row the breaker has opened.</summary>
+    internal int Openings { get; set; }
+
+    internal long ClosedAt { get; set; }
+
+    // --- Response time ---
+
+    /// <summary>A moving average in milliseconds, or negative if nothing is known.</summary>
+    internal double AverageMs { get; set; } = -1;
+
+    internal long MeasuredAt { get; set; }
 
     /// <summary>Whether the name no longer leads to this address.</summary>
     internal bool IsRemoved { get; set; }

@@ -267,6 +267,6 @@ internal sealed partial class ProxyRequest : IErrorOutput
 
         _errorOutputBytes += text.Length;
         log.Write(LogLevel.Error, LogEvent.ApplicationMessage,
-            $"\"{_group.Name}\" reports: {Encoding.UTF8.GetString(text)}, client {_exchange.Client}, request \"{Encoding.Latin1.GetString(_exchange.MethodName)} {Encoding.Latin1.GetString(_exchange.RawTarget)}\"");
+            $"\"{_use.Settings.Name}\" reports: {Encoding.UTF8.GetString(text)}, client {_exchange.Client}, request \"{Encoding.Latin1.GetString(_exchange.MethodName)} {Encoding.Latin1.GetString(_exchange.RawTarget)}\"");
     }
 }
