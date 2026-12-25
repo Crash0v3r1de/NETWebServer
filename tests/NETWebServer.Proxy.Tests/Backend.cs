@@ -52,6 +52,7 @@ internal sealed class Backend : IAsyncDisposable
     private readonly List<Task> _tasks = [];
     private int _connections;
     private int _open;
+    private bool _stopped;
 
     public Backend(Func<Call, Task>? handler = null, X509Certificate2? certificate = null)
     {
@@ -95,6 +96,12 @@ internal sealed class Backend : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_stopped)
+        {
+            return;
+        }
+
+        _stopped = true;
         await _stop.CancelAsync();
         _listener.Dispose();
         await Task.WhenAll(_tasks).WaitAsync(TimeSpan.FromSeconds(10));
@@ -115,7 +122,7 @@ internal sealed class Backend : IAsyncDisposable
                 }
             }
         }
-        catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException)
+        catch (Exception e) when (e is OperationCanceledException or SocketException or InvalidOperationException)
         {
         }
     }

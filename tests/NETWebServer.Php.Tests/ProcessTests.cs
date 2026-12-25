@@ -122,7 +122,7 @@ public sealed partial class ProcessTests
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has these pipes.");
         string name = $"nws-test-{Guid.NewGuid():N}";
         using var self = WindowsIdentity.GetCurrent();
-        var address = new PipeEndPoint(name, [self.User!.Value]);
+        var address = new PipeEndPoint(name, [self.User!.Value, self.Owner!.Value]);
         using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096);
         (PipeTransport? first, _) = await PipeTransport.ConnectAsync(address, 1000);
         Assert.NotNull(first);

@@ -55,7 +55,7 @@ function Invoke-Tool([string]$Description, [string]$File, [string[]]$Arguments) 
     if ($PSCmdlet.ShouldProcess($Description, "$File $($Arguments -join ' ')")) {
         # With redirected output, Windows PowerShell would take any message for a failure.
         $ErrorActionPreference = 'Continue'
-        $output = & $File @Arguments
+        $output = & $File @Arguments 2>&1 | ForEach-Object { "$_" }
         $ErrorActionPreference = 'Stop'
         if ($LASTEXITCODE -ne 0) {
             throw "$File failed with code ${LASTEXITCODE}: $($output -join ' ')"

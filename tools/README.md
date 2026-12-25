@@ -35,7 +35,7 @@ Each pool is a service with its own account that runs PHP for one site. `docs/ph
 - **A failure is undone.** This includes the case that the pool can read something of the web server when it starts.
 - Pools must be removed before the web server is.
 
-The scripts were tested on Windows 10 and Ubuntu 26.04 with `tests/php-pools`, which sets up two pools and attacks everything else from one of them. Use that only on a computer for tests.
+The scripts were tested on Windows 10, Windows Server 2019 and Ubuntu 26.04 with `tests/php-pools`, which sets up two pools and attacks everything else from one of them. Use that only on a computer for tests.
 
 ## Accounts and permissions
 

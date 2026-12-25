@@ -49,7 +49,7 @@ function Test-Access([string]$Path, [string[]]$Sids, [long]$Rights) {
 }
 function Find-Access([string]$Folder, [string[]]$Sids, [long]$Rights, [string]$Except) {
     if (-not (Test-Path -LiteralPath $Folder)) { return }
-    foreach ($item in @(Get-Item -LiteralPath $Folder -Force) + @(Get-ChildItem -LiteralPath $Folder -Recurse -Force)) {
+    foreach ($item in @(Get-Item -LiteralPath $Folder -Force) + @(Get-ItemWithoutLink $Folder)) {
         if ($Except -and "$($item.FullName)\".StartsWith("$Except\", [StringComparison]::OrdinalIgnoreCase)) { continue }
         if (Test-Access $item.FullName $Sids $Rights) { $item.FullName }
     }
@@ -123,7 +123,7 @@ foreach ($pool in $chosen) {
         else {
             # Only the topmost folder of each branch is interesting.
             $last = $null
-            foreach ($folder in @(Get-ChildItem -LiteralPath $pool.Site -Recurse -Directory -Force | ForEach-Object FullName | Sort-Object { "$_\" })) {
+            foreach ($folder in @(Get-ItemWithoutLink $pool.Site | Where-Object PSIsContainer | ForEach-Object FullName | Sort-Object { "$_\" })) {
                 if ($last -and "$folder\".StartsWith("$last\")) { continue }
                 if (Test-Access $folder $pool.Sids $writeRights) {
                     $last = $folder

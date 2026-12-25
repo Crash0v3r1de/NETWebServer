@@ -11,7 +11,7 @@ function Invoke-Tool($Cmdlet, [string]$Description, [string]$File, [string[]]$Ar
     if ($Cmdlet.ShouldProcess($Description, "$File $($Arguments -join ' ')")) {
         # With redirected output, Windows PowerShell would take any message for a failure.
         $ErrorActionPreference = 'Continue'
-        $output = & $File @Arguments
+        $output = & $File @Arguments 2>&1 | ForEach-Object { "$_" }
         $ErrorActionPreference = 'Stop'
         if ($LASTEXITCODE -ne 0) {
             throw "$File failed with code ${LASTEXITCODE}: $($output -join ' ')"
@@ -43,6 +43,19 @@ function Restore-Permissions([string]$Path, [string]$Sddl) {
     # Only the access list: Windows does not let everybody set the owner.
     $acl.SetSecurityDescriptorSddlForm($Sddl, [Security.AccessControl.AccessControlSections]::Access)
     Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+# Everything in a folder. It does not enter links: PHP can make them, also in a circle.
+function Get-ItemWithoutLink([string]$Path) {
+    $open = New-Object 'System.Collections.Generic.Stack[string]'
+    $open.Push($Path)
+    while ($open.Count -gt 0) {
+        foreach ($item in Get-ChildItem -LiteralPath $open.Pop() -Force) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($item.PSIsContainer) { $open.Push($item.FullName) }
+            $item
+        }
+    }
 }
 
 # Rules that let somebody other than administrators change a file or folder.

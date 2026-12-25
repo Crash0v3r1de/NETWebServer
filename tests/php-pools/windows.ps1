@@ -191,6 +191,8 @@ http {
 }
 finally {
     if (-not $Keep) {
+        # PHP could leave a circle behind.
+        & cmd.exe /c mklink /J "$sites\one\uploads\circle" "$sites\one" | Out-Null
         Write-Host '== Remove'
         [IO.File]::WriteAllText($conf, $original)
         $null = Invoke-Server '-s', 'reload', '-p', $data
@@ -199,7 +201,11 @@ finally {
             Check "service of $name is gone" (-not (Get-Service "NETWebServerPhp-$name" -ErrorAction SilentlyContinue))
             Check "site $name has its old permissions" ((Get-Acl -LiteralPath "$sites\$name").Sddl -eq $before[$name]) "$((Get-Acl -LiteralPath "$sites\$name").Sddl)"
         }
+        $circle = "$sites\one\uploads\circle"
+        if (Test-Path -LiteralPath $circle) { [IO.Directory]::Delete($circle) }
         $left = @(Get-ChildItem $sites -Recurse | Where-Object { (Get-Acl -LiteralPath $_.FullName).Access | Where-Object { "$($_.IdentityReference)" -match 'NETWebServerPhp|S-1-5-80-' } })
+        $owned = @(Get-ChildItem $sites -Recurse | Where-Object { (Get-Acl -LiteralPath $_.FullName).Owner -match 'NETWebServerPhp|S-1-5-80-' })
+        Check 'a pool owns nothing in the sites any more' ($owned.Count -eq 0) "$owned"
         Check 'no rule for a pool is left in the sites' ($left.Count -eq 0) "$left"
         Check 'no settings are left' (-not (Test-Path "$data\conf\php\one.conf") -and -not (Test-Path "$data\php\one"))
         Remove-Item -Recurse -Force $sites

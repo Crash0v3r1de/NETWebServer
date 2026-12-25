@@ -34,13 +34,18 @@ if (Test-Path -LiteralPath $saved) {
     if ((Test-Path -LiteralPath $site) -and $PSCmdlet.ShouldProcess($site, 'Restore the permissions of the site')) {
         Restore-Permissions $site $sddl
         Remove-Item -LiteralPath $saved -Confirm:$false
-        # Folders that were writable have a rule of their own.
-        Get-ChildItem -LiteralPath $site -Directory -Recurse -Attributes !ReparsePoint | ForEach-Object {
-            $rules = (Get-Acl -LiteralPath $_.FullName).Access | Where-Object { -not $_.IsInherited -and "$($_.IdentityReference)" -like "*$service" }
+        foreach ($item in Get-ItemWithoutLink $site) {
+            # Folders that were writable have a rule of their own.
+            $acl = Get-Acl -LiteralPath $item.FullName
+            $rules = @($acl.Access | Where-Object { -not $_.IsInherited -and "$($_.IdentityReference)" -like "*$service" })
             if ($rules) {
-                $acl = Get-Acl -LiteralPath $_.FullName
                 $rules | ForEach-Object { [void]$acl.RemoveAccessRule($_) }
-                Set-Acl -LiteralPath $_.FullName -AclObject $acl
+                Set-Acl -LiteralPath $item.FullName -AclObject $acl
+            }
+            if ("$($acl.Owner)" -like "*$service") {
+                # PHP made it. An owner can change permissions, and may have full rights through "creator owner".
+                Invoke-Tool $PSCmdlet $item.FullName 'icacls.exe' @($item.FullName, '/setowner', '*S-1-5-32-544', '/Q')
+                Invoke-Tool $PSCmdlet $item.FullName 'icacls.exe' @($item.FullName, '/reset', '/Q')
             }
         }
     }
