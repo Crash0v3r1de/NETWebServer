@@ -11,3 +11,6 @@ bench/results/*
 !bench/results/incoming/
 bench/results/incoming/*
 !bench/results/incoming/README.md
+
+# Sign-in details of test machines
+windows-machines-creds.txt
