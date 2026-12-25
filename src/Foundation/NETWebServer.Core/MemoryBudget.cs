@@ -9,6 +9,7 @@ public enum MemoryUse
     Store,
     Compression,
     Tls,
+    Cache,
 }
 
 /// <summary>How close the process is to its memory budget.</summary>

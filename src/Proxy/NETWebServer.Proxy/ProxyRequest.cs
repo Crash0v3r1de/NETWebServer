@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Text;
+using NETWebServer.Cache;
 using NETWebServer.Core;
 using NETWebServer.Http;
 using NETWebServer.Logging;
@@ -122,8 +123,18 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             return PhaseResult.Done;
         }
 
+        CacheStatus = CacheStatus.None;
         ReadOnlyMemory<byte> dynamicUri = FindTarget();
         PrepareChoice();
+        return settings.Cache is { } cache
+            ? await RunCachedAsync(cache, dynamicUri).ConfigureAwait(false)
+            : await FetchAsync(dynamicUri).ConfigureAwait(false);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<PhaseResult> FetchAsync(ReadOnlyMemory<byte> dynamicUri)
+    {
+        ProxySettings settings = _settings;
 
         // memcached would take a body for more commands.
         bool sendsBody = settings.PassBody && settings.Body is null && settings.App?.Key is null && !_exchange.IsMethodReplaced;
@@ -209,6 +220,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 if (answer == 0)
                 {
                     answer = _use.Group.BusyStatus;
+                    _failure = UseStale.Error;
                     Log(LogLevel.Error, answer == 503 ? "every worker is busy, and the queue is full or the wait was too long" : "no server can take the request", null);
                 }
 
@@ -229,7 +241,11 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             }
         }
 
-        ErrorPages.Set(_exchange, answer);
+        if (!TryUseOld(_failure) && !_isRefresh)
+        {
+            ErrorPages.Set(_exchange, answer);
+        }
+
         return PhaseResult.Done;
     }
 
@@ -258,6 +274,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                     {
                         // Nothing was sent, so any request can go to another server.
                         failed = result.Problem != UpstreamProblem.NoMemory;
+                        _failure = StaleFor(result.Problem);
                         _retry = MayRetry(FlagOf(result.Problem), wasSent: false);
                         Log(LogLevel.Error, result.Reason!, peer);
                         return (null, _attempts[index].Status = StatusOf(result.Problem));
@@ -275,7 +292,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 _attempts[index].ConnectMs = Environment.TickCount64 - started;
                 bool isSent = await SendAsync(connection, sendsBody).ConfigureAwait(false);
                 _mayKeep &= isSent;
-                _mayWatch = (isSent || !_exchange.HasRequestBody) && !_settings.IgnoresClientAbort;
+                _mayWatch = (isSent || !_exchange.HasRequestBody) && !_settings.IgnoresClientAbort && !_mayStore;
                 StartWatching();
                 bool ok = connection.Problem != UpstreamProblem.Timeout
                     && await connection.ReadHeadAsync(_settings.ReadTimeoutMs, _settings.MaxHeadBytes, _wantsUpgrade).ConfigureAwait(false);
@@ -296,6 +313,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 }
 
                 failed = connection.Problem != UpstreamProblem.NoMemory;
+                _failure = StaleFor(connection.Problem);
                 _retry = MayRetry(FlagOf(connection.Problem), wasSent: connection.BytesSent > 0) && _use.Group.HasOther(_choice)
                     && (connection.BytesSent == 0 || last || _use.Group.TryRetry());
                 Log(LogLevel.Error, connection.Reason! + HintFor(connection), peer);
@@ -311,6 +329,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 && _use.Group.TryRetry())
             {
                 failed = status is not (403 or 404);
+                _failure = StaleFor(status);
                 _retry = true;
                 return (null, status);
             }
@@ -446,7 +465,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
     private void WriteHead(ref ByteWriter writer, ReadOnlySpan<byte> dynamicUri, bool sendsBody)
     {
-        writer.Append(_settings.Method ?? (_exchange.IsMethodReplaced ? "GET"u8 : _exchange.MethodName));
+        writer.Append(_settings.Method ?? (_exchange.IsMethodReplaced || _mayStore ? "GET"u8 : _exchange.MethodName));
         writer.Append((byte)' ');
         int start = writer.Length;
         WriteUri(ref writer, dynamicUri);
@@ -491,6 +510,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         }
 
         WriteForwarding(ref writer);
+        WriteConditions(ref writer);
         WriteFraming(ref writer, sendsBody);
         writer.Append("\r\n"u8);
     }
@@ -558,7 +578,8 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
         // Old programs turn this one into a setting for their own outgoing requests (CVE-2016-5385).
         && !Ascii.EqualsIgnoreCase(header.Name, "proxy"u8)
-        && !_exchange.IsConnectionHeader(header.Name);
+        && !_exchange.IsConnectionHeader(header.Name)
+        && !IsOnlyForClient(header);
 
     /// <summary>Tells the other server about the client, unless the configuration does that itself.</summary>
     private void WriteForwarding(ref ByteWriter writer)
@@ -800,6 +821,11 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             SaveHeaders(connection);
         }
 
+        if (_cache is not null && await TryCacheAsync(connection, peer).ConfigureAwait(false))
+        {
+            return PhaseResult.Done;
+        }
+
         if (_settings.Accel.HasFlag(AccelHeaders.Redirect) && Find(connection, "X-Accel-Redirect"u8) is { Length: > 0 } inside)
         {
             return RedirectInside(connection, inside);
@@ -812,15 +838,8 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             return PhaseResult.Done;
         }
 
-        if (_settings.InterceptErrors && status >= 300 && _exchange.Location.HasErrorPage(status))
+        if (TryIntercept(connection, status))
         {
-            byte[]? challenge = status == 401 ? Find(connection, "WWW-Authenticate"u8) : null;
-            ErrorPages.Set(_exchange, status);
-            if (challenge is not null)
-            {
-                _exchange.AddHeader("WWW-Authenticate"u8, challenge);
-            }
-
             return PhaseResult.Done;
         }
 
@@ -846,7 +865,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             return await Tunnel.RunAsync(_exchange, connection, _settings.ReadTimeoutMs).ConfigureAwait(false);
         }
 
-        ResponseBody body = connection.BeginBody(_settings.Method is null ? _exchange.Method == HttpMethod.Head : _settings.Method.AsSpan().SequenceEqual("HEAD"u8));
+        ResponseBody body = connection.BeginBody(_settings.Method is null ? _exchange.Method == HttpMethod.Head && !_mayStore : _settings.Method.AsSpan().SequenceEqual("HEAD"u8));
         long length = response.ContentLength;
         if (length >= 0)
         {
@@ -884,6 +903,24 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         }
 
         return PhaseResult.Done;
+    }
+
+    /// <summary>Uses a page of this server instead of the response, if the configuration has one for the status.</summary>
+    private bool TryIntercept(UpstreamConnection connection, int status)
+    {
+        if (!_settings.InterceptErrors || status < 300 || !_exchange.Location.HasErrorPage(status))
+        {
+            return false;
+        }
+
+        byte[]? challenge = status == 401 ? Find(connection, "WWW-Authenticate"u8) : null;
+        ErrorPages.Set(_exchange, status);
+        if (challenge is not null)
+        {
+            _exchange.AddHeader("WWW-Authenticate"u8, challenge);
+        }
+
+        return true;
     }
 
     /// <summary>Counts body bytes for the current try.</summary>

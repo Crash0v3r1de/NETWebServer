@@ -123,6 +123,7 @@ internal sealed partial class ProxyRequest : IErrorOutput
             WriteHeaderParameters(app, ref encoder);
         }
 
+        WriteConditions(ref encoder);
         range = encoder.Finish(app.Modifier1, app.Modifier2);
         return !encoder.IsFull;
     }

@@ -20,6 +20,7 @@
     <ProjectReference Include="../../Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
+    <ProjectReference Include="../../Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <ProjectReference Include="../../Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />

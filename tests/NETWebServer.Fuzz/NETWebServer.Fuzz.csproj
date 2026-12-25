@@ -14,5 +14,6 @@
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
   </ItemGroup>
 </Project>

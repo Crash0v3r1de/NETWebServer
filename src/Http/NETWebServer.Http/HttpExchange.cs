@@ -473,6 +473,9 @@ public abstract class HttpExchange
     /// <summary>The body length, when a handler that writes in pieces knows it.</summary>
     public long? ContentLength { get; set; }
 
+    /// <summary>When the response was made, in seconds since 1970, or null for now. Only for stored responses.</summary>
+    public long? Date { get; set; }
+
     /// <summary>Whether a filter changes the body, so that its length cannot be told in an answer to HEAD.</summary>
     public bool IsLengthUnknown { get; set; }
 
@@ -578,6 +581,7 @@ public abstract class HttpExchange
         Status = 0;
         ContentType = default;
         ContentLength = null;
+        Date = null;
         IsLengthUnknown = false;
         Body = default;
         _headerLength = 0;
@@ -667,6 +671,13 @@ public abstract class HttpExchange
         PrepareHead();
         return Encoder is null || !ResponseHasBody ? SendAsync(data) : EncodeAsync(data, last: false);
     }
+
+    /// <summary>
+    /// Sends the rest of the response now. The handler can then do more work that the client does
+    /// not wait for. The response cannot be changed any more.
+    /// </summary>
+    /// <exception cref="HttpFailure">The client is gone.</exception>
+    public virtual ValueTask EndAsync() => WriteAsync(default);
 
     /// <summary>Sends what an encoder still holds. The connection calls it after the handlers.</summary>
     protected ValueTask FinishEncodingAsync(ReadOnlyMemory<byte> data) => EncodeAsync(data, last: true);

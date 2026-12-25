@@ -1,4 +1,5 @@
 using System.Text;
+using NETWebServer.Cache;
 using NETWebServer.Core;
 using NETWebServer.Http;
 
@@ -9,6 +10,8 @@ internal static class ProxyVariables
 {
     /// <summary>The variables that show one response header each.</summary>
     public const string HeaderFamily = "upstream_http_";
+
+    private static readonly byte[][] CacheStatusNames = [.. Enum.GetNames<CacheStatus>().Select(n => Encoding.ASCII.GetBytes(n.ToUpperInvariant()))];
 
     private delegate bool AttemptValue(in Attempt attempt, ref ByteWriter writer);
 
@@ -56,6 +59,17 @@ internal static class ProxyVariables
             ReadOnlySpan<byte> status = Of(e) is { } request ? request.StickyStatus.Span : default;
             w.Append(status);
             return !status.IsEmpty;
+        });
+        variables.Define("upstream_cache_status", static (e, ref w) =>
+        {
+            CacheStatus status = Of(e)?.CacheStatus ?? CacheStatus.None;
+            if (status == CacheStatus.None)
+            {
+                return false;
+            }
+
+            w.Append(CacheStatusNames[(int)status]);
+            return true;
         });
         variables.DefineFamily(HeaderFamily, static name =>
         {

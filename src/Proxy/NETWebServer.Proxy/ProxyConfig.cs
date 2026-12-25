@@ -1,5 +1,6 @@
 using System.Security.Authentication;
 using System.Text;
+using NETWebServer.Cache;
 using NETWebServer.Configuration;
 using NETWebServer.Core;
 using NETWebServer.Http;
@@ -9,7 +10,7 @@ using NETWebServer.Protocols.Http1;
 namespace NETWebServer.Proxy;
 
 /// <summary>The <c>proxy_*</c> directives of one block, and those that the other protocols share with them.</summary>
-internal class ProxyConfig : IConfigSettings
+internal partial class ProxyConfig : IConfigSettings
 {
     private const int MaxReadAheadBuffers = 1024;
 
@@ -84,6 +85,7 @@ internal class ProxyConfig : IConfigSettings
         new("proxy_redirect", All, 1, 2, AddRedirect) { Repeatable = true },
         new("client_body_temp_path", All, 1, 1, c => Of(c)._bodyFolder = c.Document.ResolvePath(c.Arg(0))),
         new("proxy_http_version", All, 1, 1, CheckVersion),
+        new("proxy_cache_convert_head", All, 1, 1, c => Of(c)._cacheConvertHead = c.Flag(0)),
     ];
 
     /// <summary>What every protocol has.</summary>
@@ -112,6 +114,7 @@ internal class ProxyConfig : IConfigSettings
         new(prefix + "buffering", All, 1, 1, c => Of(c)._buffering = c.Flag(0)),
         new(prefix + "buffers", All, 2, 2, SetBuffers),
         new(prefix + "request_buffering", All, 1, 1, c => Of(c)._requestBuffering = c.Flag(0)),
+        .. Caching(prefix),
     ];
 
     /// <summary>For protocols that can run over TLS.</summary>
@@ -180,10 +183,11 @@ internal class ProxyConfig : IConfigSettings
         _tlsName ??= from?._tlsName;
         _protocols ??= from?._protocols ?? TlsSettings.DefaultProtocols;
         _resume ??= from?._resume ?? true;
+        InheritCache(from);
     }
 
     /// <summary>Puts the settings of a location together, once every directive is known.</summary>
-    public void Build(ConfigScope scope, UpstreamSet upstreams, List<ConfigProblem> errors)
+    public void Build(ConfigScope scope, UpstreamSet upstreams, CacheSet caches, List<ConfigProblem> errors)
     {
         if (_pass is null)
         {
@@ -235,6 +239,8 @@ internal class ProxyConfig : IConfigSettings
             PassHeaders = _passHeaders!.Value,
             PassBody = _passBody!.Value,
             App = app,
+            Cache = BuildCache(scope, caches, app is not null, errors),
+            Caches = caches,
             AllowUnderscores = shared._allowUnderscores!.Value,
             HiddenHeaders = [.. _hidden],
             PassedHeaders = [.. _passed],
@@ -437,6 +443,7 @@ internal class ProxyConfig : IConfigSettings
     private static void SetIgnored(DirectiveContext c)
     {
         var ignored = AccelHeaders.None;
+        var ignoredByCache = IgnoredHeaders.None;
         for (int i = 0; i < c.ArgCount; i++)
         {
             switch (c.Arg(i).ToLowerInvariant())
@@ -447,7 +454,22 @@ internal class ProxyConfig : IConfigSettings
                 case "x-accel-buffering":
                     ignored |= AccelHeaders.Buffering;
                     break;
-                case "x-accel-expires" or "x-accel-limit-rate" or "x-accel-charset" or "expires" or "cache-control" or "set-cookie" or "vary":
+                case "x-accel-expires":
+                    ignoredByCache |= IgnoredHeaders.AccelExpires;
+                    break;
+                case "expires":
+                    ignoredByCache |= IgnoredHeaders.Expires;
+                    break;
+                case "cache-control":
+                    ignoredByCache |= IgnoredHeaders.CacheControl;
+                    break;
+                case "set-cookie":
+                    ignoredByCache |= IgnoredHeaders.SetCookie;
+                    break;
+                case "vary":
+                    ignoredByCache |= IgnoredHeaders.Vary;
+                    break;
+                case "x-accel-limit-rate" or "x-accel-charset":
                     // These do nothing here in any case.
                     break;
                 default:
@@ -457,6 +479,7 @@ internal class ProxyConfig : IConfigSettings
         }
 
         Of(c)._ignored = ignored;
+        Of(c)._cacheIgnored = ignoredByCache;
     }
 
     private static void AddRedirect(DirectiveContext c)

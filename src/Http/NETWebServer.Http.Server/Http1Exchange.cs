@@ -57,6 +57,9 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     /// <summary>Whether the whole response was produced. It may still fail to be sent.</summary>
     public bool Completed { get; set; }
 
+    /// <summary>Whether a handler has completed the response itself.</summary>
+    public bool IsEnded { get; set; }
+
     /// <summary>The next request in line for the log.</summary>
     public Http1Exchange? NextAnswered { get; set; }
 
@@ -126,6 +129,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         BodyFraming = 0;
         ResponseStart = 0;
         Completed = false;
+        IsEnded = false;
         BodyBytesQueued = 0;
         FramingQueued = 0;
         HeadQueued = 0;
@@ -233,6 +237,8 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     }
 
     public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => _connection!.ReadBodyAsync(this, buffer);
+
+    public override ValueTask EndAsync() => _connection!.EndAsync(this);
 
     protected override ValueTask SendAsync(ReadOnlyMemory<byte> data) => _connection!.WriteAsync(this, data);
 

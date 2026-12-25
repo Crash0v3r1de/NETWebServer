@@ -367,7 +367,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
         // If this fails the response is cut short. Only closing the connection tells the client.
         bool sent = await _endpoint.Pipeline.RunAsync(exchange).ConfigureAwait(false)
-            && await CompleteResponseAsync(exchange).ConfigureAwait(false);
+            && (exchange.IsEnded || await CompleteResponseAsync(exchange).ConfigureAwait(false));
         exchange.Completed = sent;
         if (!sent)
         {
@@ -723,6 +723,22 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         return await SendOrQueueAsync(body).ConfigureAwait(false);
     }
 
+    /// <summary>Completes the response while its handler is still at work.</summary>
+    internal async ValueTask EndAsync(Http1Exchange exchange)
+    {
+        bool sent = await CompleteResponseAsync(exchange).ConfigureAwait(false);
+        if (!sent)
+        {
+            throw ClientGone();
+        }
+
+        exchange.IsEnded = true;
+        if (!await FlushAsync().ConfigureAwait(false))
+        {
+            throw ClientGone();
+        }
+    }
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> SendEncodedAsync(Http1Exchange exchange, ReadOnlyMemory<byte> body)
     {
@@ -859,7 +875,19 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             writer.Append(tokens == ServerTokens.On ? _endpoint.ServerHeader : "Server: NETWebServer\r\n"u8);
         }
 
-        writer.Append(_endpoint.Date.Bytes);
+        if (exchange.Date is { } made)
+        {
+            Span<byte> date = stackalloc byte[HttpDate.Length];
+            HttpDate.Write(date, made);
+            writer.Append("Date: "u8);
+            writer.Append(date);
+            writer.Append("\r\n"u8);
+        }
+        else
+        {
+            writer.Append(_endpoint.Date.Bytes);
+        }
+
         if (!exchange.ContentType.IsEmpty)
         {
             writer.Append("Content-Type: "u8);

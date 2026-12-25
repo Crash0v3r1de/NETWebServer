@@ -15,12 +15,22 @@ internal enum ServerCommand
 
     /// <summary>Stop now.</summary>
     Stop,
+
+    /// <summary>Delete responses from a cache.</summary>
+    Purge,
 }
 
 /// <param name="Command">What to do.</param>
 /// <param name="Source">Who asked, for the audit log.</param>
 /// <param name="Done">Told the result: null if it worked, or else what went wrong.</param>
-internal sealed record CommandRequest(ServerCommand Command, string Source, Action<string?>? Done = null);
+internal sealed record CommandRequest(ServerCommand Command, string Source, Action<string?>? Done = null)
+{
+    /// <summary>What to delete, for <see cref="ServerCommand.Purge"/>.</summary>
+    public PurgeRequest? Purge { get; init; }
+
+    /// <summary>Set once it was deleted on another thread, so that the main thread can report it.</summary>
+    public Action? Report { get; init; }
+}
 
 /// <summary>
 /// Collects what signals, the control socket and the service manager ask for, so that the main

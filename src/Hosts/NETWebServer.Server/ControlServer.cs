@@ -6,7 +6,7 @@ using NETWebServer.Platform;
 namespace NETWebServer.Server;
 
 /// <summary>
-/// Receives commands on a local socket. The client sends one word and a line break. The answer is
+/// Receives commands on a local socket. The client sends one line, which is one word except for <c>purge</c>. The answer is
 /// <c>ok</c>, or <c>failed</c> and the reasons on the lines after it. It ends with an empty line, because
 /// Windows does not always report the end of a connection that is closed right after sending.
 /// </summary>
@@ -17,7 +17,7 @@ internal sealed class ControlServer : IDisposable
     public const string End = "\n\n";
 
     private const int MaxClients = 4;
-    private const int MaxCommandBytes = 32;
+    private const int MaxWordBytes = 64;
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
     private readonly Socket _listener;
@@ -85,8 +85,10 @@ internal sealed class ControlServer : IDisposable
                 }
 
                 string text = await ReadAsync(client).ConfigureAwait(false);
-                string answer = Commands.TryParse(text, out ServerCommand command)
-                    ? await RunAsync(command, peer.Description).ConfigureAwait(false)
+                var purge = PurgeRequest.Parse(text);
+                ServerCommand command = ServerCommand.Purge;
+                string answer = purge is not null || Commands.TryParse(text, out command)
+                    ? await RunAsync(command, purge, peer.Description).ConfigureAwait(false)
                     : Failed + "unknown command";
                 using var timeout = new CancellationTokenSource(Patience);
                 ReadOnlyMemory<byte> bytes = Encoding.UTF8.GetBytes(answer + End);
@@ -117,7 +119,7 @@ internal sealed class ControlServer : IDisposable
     private static async Task<string> ReadAsync(Socket client)
     {
         using var timeout = new CancellationTokenSource(Patience);
-        byte[] buffer = new byte[MaxCommandBytes];
+        byte[] buffer = new byte[PurgeRequest.MaxBytes];
         int length = 0;
         while (length < buffer.Length)
         {
@@ -126,10 +128,11 @@ internal sealed class ControlServer : IDisposable
             int end = buffer.AsSpan(0, length).IndexOf((byte)'\n');
             if (end >= 0)
             {
-                return Encoding.ASCII.GetString(buffer, 0, end);
+                return Encoding.UTF8.GetString(buffer, 0, end);
             }
 
-            if (count == 0)
+            // Only a purge can be longer than one word. The rest of anything else is not worth waiting for.
+            if (count == 0 || (length > MaxWordBytes && !buffer.AsSpan().StartsWith(Encoding.ASCII.GetBytes(PurgeRequest.Word))))
             {
                 break;
             }
@@ -138,10 +141,10 @@ internal sealed class ControlServer : IDisposable
         return "";
     }
 
-    private async Task<string> RunAsync(ServerCommand command, string source)
+    private async Task<string> RunAsync(ServerCommand command, PurgeRequest? purge, string source)
     {
         var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _commands.Add(new CommandRequest(command, "control socket, " + source, done.SetResult));
+        _commands.Add(new CommandRequest(command, "control socket, " + source, done.SetResult) { Purge = purge });
         string? problem = await done.Task.ConfigureAwait(false);
         // An empty line inside would look like the end.
         return problem is null ? Ok : Failed + string.Join('\n', problem.Split('\n', StringSplitOptions.RemoveEmptyEntries));
@@ -152,13 +155,13 @@ internal sealed class ControlServer : IDisposable
 internal static class ControlClient
 {
     /// <summary>Sends a command and waits for the result. Returns null if it worked, or else the reasons.</summary>
-    public static string? Send(string path, ServerCommand command)
+    public static string? Send(string path, string command)
     {
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
         {
             socket.Connect(new UnixDomainSocketEndPoint(path));
-            socket.Send(Encoding.ASCII.GetBytes(command.ToString().ToLowerInvariant() + "\n"));
+            socket.Send(Encoding.UTF8.GetBytes(command + "\n"));
         }
         catch (SocketException e)
         {

@@ -14,6 +14,7 @@
     <Project Path="src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
   </Folder>
   <Folder Name="/src/Proxy/">
+    <Project Path="src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <Project Path="src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
     <Project Path="src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
   </Folder>

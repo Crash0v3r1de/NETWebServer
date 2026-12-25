@@ -118,7 +118,7 @@ internal static class Program
         try
         {
             string path = MainSettings.FindControlSocket(ConfigDocument.Load(options.ConfigPath, options.Prefix));
-            problem = path.Length == 0 ? "\"control_socket\" is off, so there is no way to reach the server" : ControlClient.Send(path, options.Signal);
+            problem = path.Length == 0 ? "\"control_socket\" is off, so there is no way to reach the server" : ControlClient.Send(path, options.Purge?.ToString() ?? options.Signal.ToString().ToLowerInvariant());
         }
         catch (Exception e) when (e is ConfigException or IOException or UnauthorizedAccessException or ArgumentException)
         {

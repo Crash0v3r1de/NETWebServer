@@ -87,6 +87,12 @@ public enum LogEvent
     ApplicationMessage = 4010,
     ScriptRefused = 4011,
 
+    /// <summary>A file of the cache is not what was written to it.</summary>
+    CacheDamaged = 4020,
+    CacheFailed = 4021,
+    CacheLoaded = 4022,
+    CachePurged = 4023,
+
     // 5000: PHP pools
     PoolStarted = 5000,
     PoolReloaded = 5001,

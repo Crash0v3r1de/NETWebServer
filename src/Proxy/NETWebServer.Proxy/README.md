@@ -1,6 +1,6 @@
 # NETWebServer.Proxy
 
-Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `match`, `resolver`, `X-Accel-Redirect`, WebSocket. The folder `Apps` holds what is different for FastCGI, uwsgi, SCGI and memcached; everything else is shared with HTTP. How to use them is in `docs/application-backends.md`, and balancing in `docs/load-balancing.md`.
+Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `match`, `resolver`, `X-Accel-Redirect`, WebSocket. The folder `Apps` holds what is different for FastCGI, uwsgi, SCGI and memcached; everything else is shared with HTTP. How to use them is in `docs/application-backends.md`, balancing in `docs/load-balancing.md`, and the cache in `docs/caching.md`.
 
 - **Input trusted:** the configuration. Both the client's request and the other server's response are untrusted.
 - **Nothing is copied through as bytes.** The request head is written new from what was parsed (`ProxyRequest.WriteHead`). Length, encoding and connection headers are always made here from what is really sent, so both servers agree where a request ends.
@@ -11,6 +11,7 @@ Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `match`, 
 
 - **Parameters for applications** (`Apps/ProxyRequest.Apps.cs`): `CONTENT_LENGTH` is that of the body that follows, configured parameters win over headers, and two headers that become the same parameter are refused.
 - **Scripts** are checked before PHP is asked (`Apps/ScriptCheck.cs`): a regular file, inside the document root, with an allowed ending, and not in a folder that `php_deny` names.
+- **Cache** (`Caching`): decides what is looked up, stored and sent; `NETWebServer.Cache` keeps it. A response is stored as fast as the server sends it, and each client reads it at its own speed. While a response may be stored, conditions, ranges and headers that change the path or method are not passed on, because the answer must be right for everybody. Of the headers, `Vary` counts with the values that the server really got.
 - **PHP pools** (`Php`): `php_pool` becomes a group of servers. Before a managed pool is used, its service, account and access to the private keys are checked. `PoolMonitor` asks pools for their state; they can only answer.
 
 Differences from nginx:

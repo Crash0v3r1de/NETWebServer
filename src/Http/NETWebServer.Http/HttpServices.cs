@@ -12,6 +12,9 @@ public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, Error
     /// <summary>The counters of request limits. They outlive a configuration.</summary>
     public ZoneRegistry Zones { get; } = new(Budget);
 
+    /// <summary>Other things that outlive a configuration.</summary>
+    public SharedResources Shared { get; } = new();
+
     public ServerMetrics Metrics { get; } = new();
 
     /// <summary>Random bytes that nobody else knows, for proofs that are given to clients. They end with the process.</summary>
@@ -19,6 +22,54 @@ public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, Error
 
     /// <summary>Limits the TLS handshakes of all listeners together.</summary>
     public HandshakeGate Handshakes { get; } = new(Math.Clamp(Environment.ProcessorCount * 64, 256, 4096));
+}
+
+/// <summary>Things that several configurations may use at the same time, such as a folder. The last user closes them.</summary>
+public sealed class SharedResources
+{
+    private readonly Lock _lock = new();
+    private readonly Dictionary<string, (IDisposable Resource, int Users)> _all = [];
+
+    /// <summary>Those of one kind that are in use now.</summary>
+    public IReadOnlyList<T> All<T>()
+    {
+        lock (_lock)
+        {
+            return [.. _all.Values.Select(r => r.Resource).OfType<T>()];
+        }
+    }
+
+    /// <summary>Finds something by its name, or creates it.</summary>
+    public T Acquire<T>(string name, Func<T> create)
+        where T : IDisposable
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        lock (_lock)
+        {
+            (IDisposable resource, int users) = _all.TryGetValue(name, out (IDisposable, int) found) ? found : (create(), 0);
+            _all[name] = (resource, users + 1);
+            return (T)resource;
+        }
+    }
+
+    /// <summary>Call this once for each successful <see cref="Acquire"/>.</summary>
+    public void Release(string name)
+    {
+        lock (_lock)
+        {
+            (IDisposable resource, int users) = _all[name];
+            if (users > 1)
+            {
+                _all[name] = (resource, users - 1);
+                return;
+            }
+
+            _all.Remove(name);
+
+            // Inside the lock, so that nobody opens it again before it is closed.
+            resource.Dispose();
+        }
+    }
 }
 
 /// <summary>

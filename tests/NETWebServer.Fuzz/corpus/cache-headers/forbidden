@@ -1,0 +1,2 @@
+Cache-Control: private="a, b", no-store
+X-Accel-Expires: @1900000000

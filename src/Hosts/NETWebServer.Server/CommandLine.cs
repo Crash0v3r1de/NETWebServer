@@ -17,6 +17,9 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
     /// <summary>What to tell the running server, for <see cref="Command.Send"/>.</summary>
     public ServerCommand Signal { get; private init; }
 
+    /// <summary>What to delete, if the command is <c>purge</c>.</summary>
+    public PurgeRequest? Purge { get; private init; }
+
     /// <summary>The files for <see cref="Command.CheckAudit"/>, oldest first.</summary>
     public IReadOnlyList<string> AuditFiles { get; private init; } = [];
 
@@ -36,6 +39,9 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
                       reopen   open the log files again, after another program moved them
                       quit     finish the requests in progress, then stop
                       stop     stop at once
+                      purge CACHE all | key TEXT | prefix TEXT | tag TEXT
+                               delete responses from a cache; the text is what the client
+                               asked for, such as http://www.example.com/page
           -v          show the version and exit
           -h          show this help and exit
           --check-audit file...
@@ -48,6 +54,7 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
         string? config = null;
         string? prefix = null;
         ServerCommand signal = default;
+        PurgeRequest? purge = null;
         bool service = false;
         error = null;
         for (int i = 0; i < args.Length; i++)
@@ -74,8 +81,21 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
                 case "-p":
                     prefix = args[++i];
                     break;
+                case "-s" when args[i + 1] == "purge" && command is null:
+                    int count = i + 3 < args.Length && args[i + 3] == "all" ? 2 : 3;
+                    purge = args.Length - i - 2 < count ? null : PurgeRequest.Parse(PurgeRequest.Word + string.Join(' ', args.Slice(i + 2, count)));
+                    if (purge is null)
+                    {
+                        error = PurgeRequest.Usage;
+                        return null;
+                    }
+
+                    command = Command.Send;
+                    signal = ServerCommand.Purge;
+                    i += 1 + count;
+                    break;
                 case "-s" when !Commands.TryParse(args[i + 1], out signal):
-                    error = $"unknown command \"{args[i + 1]}\"; use reload, reopen, quit or stop";
+                    error = $"unknown command \"{args[i + 1]}\"; use reload, reopen, quit, stop or purge";
                     return null;
                 case "-t" or "-T" or "-s" or "-v" or "-h" or "--help":
                     Command chosen = args[i] switch
@@ -102,6 +122,6 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
         }
 
         string root = Path.GetFullPath(prefix ?? AppContext.BaseDirectory);
-        return new CommandLine(command ?? Command.Run, Path.GetFullPath(config ?? Path.Combine(root, "conf", "netwebserver.conf")), root) { Signal = signal, IsService = service };
+        return new CommandLine(command ?? Command.Run, Path.GetFullPath(config ?? Path.Combine(root, "conf", "netwebserver.conf")), root) { Signal = signal, Purge = purge, IsService = service };
     }
 }

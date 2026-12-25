@@ -87,6 +87,45 @@ public sealed class ConfigTests : ProxyTest
         Assert.Contains(expected, Assert.Single(Load(http).Errors).ToString(), StringComparison.Ordinal);
 
     [Theory]
+    [InlineData("proxy_cache_path DIR max_size=1g;", "", "needs \"keys_zone=name:size\"")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1k max_size=1g;", "", "invalid parameter")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g levels=1:9;", "", "invalid parameter")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g inactive=0;", "", "invalid parameter")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g purger=on;", "", "unknown parameter")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g; proxy_cache_path DIR/ keys_zone=b:1m max_size=1g;", "", "belongs to another cache")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g; proxy_cache_path DIR2 keys_zone=a:1m max_size=1g;", "", "already")]
+    [InlineData("", "proxy_cache a;", "there is no cache \"a\"")]
+    [InlineData("", "proxy_cache $host;", "cannot contain variables")]
+    [InlineData("", "proxy_cache_methods GET POST;", "only the answers to GET and HEAD")]
+    [InlineData("", "proxy_cache_use_stale sometimes;", "unknown condition")]
+    [InlineData("proxy_cache_path DIR keys_zone=a:1m max_size=1g;", "proxy_cache a; proxy_method POST;", "\"proxy_method\"")]
+    public void Reports_errors_about_caches(string http, string location, string expected)
+    {
+        http = http.Replace("DIR", Path.Combine(Path.GetTempPath(), "nws-none").Replace('\\', '/'), StringComparison.Ordinal);
+        Assert.Contains(expected, Assert.Single(Load($"{http} server {{ location / {{ proxy_pass http://a; {location} }} }}").Errors).ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "", "can fill the disk")]
+    [InlineData("max_size=1g", "proxy_cache_key $uri;", "does not contain \"$host\"")]
+    [InlineData("max_size=1g", "proxy_ignore_headers Vary;", "meant for another")]
+    [InlineData("max_size=1g", "proxy_cache_key $scheme${host}$uri; proxy_ignore_headers Expires;", null)]
+    public void Warns_about_caches(string path, string location, string? expected)
+    {
+        (IReadOnlyList<ConfigProblem> errors, IReadOnlyList<ConfigProblem> warnings) =
+            Load($"proxy_cache_path nws-none keys_zone=a:1m {path}; server {{ location / {{ proxy_pass http://a; proxy_cache a; {location} }} }}");
+        Assert.Empty(errors);
+        if (expected is null)
+        {
+            Assert.Empty(warnings);
+        }
+        else
+        {
+            Assert.Contains(expected, Assert.Single(warnings).ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
     [InlineData("proxy_pass http://$http_host;", "lets clients choose")]
     [InlineData("proxy_pass http://${arg_to}.example;", "lets clients choose")]
     [InlineData("proxy_pass https://a; proxy_ssl_verify off;", "anyone between the servers")]

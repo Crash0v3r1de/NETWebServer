@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using NETWebServer.Net;
+using NETWebServer.Protocols.Http1;
 using RangeResult = NETWebServer.Http.Conditional.RangeResult;
 
 namespace NETWebServer.Http.Tests;
@@ -98,8 +99,20 @@ public class ConditionalTests
     [InlineData("Sun Nov  6 08:49:37 1994")]
     public void Reads_the_three_date_formats(string date)
     {
-        Assert.True(Conditional.TryParseDate(Encoding.ASCII.GetBytes(date), out long seconds));
+        Assert.True(HttpDate.TryParse(Encoding.ASCII.GetBytes(date), DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out long seconds));
         Assert.Equal(784111777, seconds);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(49)]
+    [InlineData(51)]
+    public void Two_digits_of_a_year_are_at_most_50_years_ahead(int years)
+    {
+        DateTime date = DateTime.UtcNow.Date.AddYears(years);
+        Assert.True(HttpDate.TryParse(Encoding.ASCII.GetBytes(date.ToString("dddd, dd-MMM-yy HH:mm:ss 'GMT'", System.Globalization.CultureInfo.InvariantCulture)), DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out long seconds));
+        Assert.Equal(years > 50 ? date.AddYears(-100) : date, DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime);
     }
 
     [Theory]

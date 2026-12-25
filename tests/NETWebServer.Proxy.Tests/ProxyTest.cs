@@ -1,4 +1,5 @@
 using NETWebServer.Http.Server.Tests;
+using NETWebServer.Http.Access;
 using NETWebServer.Http.StaticFiles;
 
 namespace NETWebServer.Proxy.Tests;
@@ -9,7 +10,7 @@ public abstract class ProxyTest
     private protected const string Get = "GET / HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n";
 
     private protected static TestServer Start(string settings, string http = "") =>
-        new(settings, http, extra: [new ProxyFeature(), new StaticFilesFeature()]);
+        new(settings, http, extra: [new ProxyFeature(), new StaticFilesFeature(), new AccessFeature()]);
 
     /// <summary>Everything goes to one backend.</summary>
     private protected static TestServer Start(Backend backend, string settings = "", string http = "") =>

@@ -18,6 +18,12 @@ python3 compare_apps.py --nginx /usr/sbin/nginx --files /etc/nginx --server <pat
 python3 compare_balancing.py --nginx /usr/sbin/nginx --server <path to netwebserver>
 ```
 
+`compare_cache.py` compares what is stored and what is answered from the cache, for 55 sequences of requests. It takes about a minute, because some wait until a response is too old:
+
+```
+python3 compare_cache.py --nginx /usr/sbin/nginx --server <path to netwebserver>
+```
+
 They need Linux, Python 3 and any nginx from 1.24. Nothing has to be installed as root: the ports are above 1024.
 
 Every difference is printed. Those that are intended are listed in `EXPECTED` with the reason. The script fails if there is any other difference, or if an intended one has gone.

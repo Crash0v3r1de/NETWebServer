@@ -129,6 +129,14 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "netwebserver.cache": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Logging": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )"
+        }
+      },
       "netwebserver.configuration": {
         "type": "Project",
         "dependencies": {
@@ -147,6 +155,18 @@
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
           "NETWebServer.Platform": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Store": "[0.1.0, )"
+        }
+      },
+      "netwebserver.http.access": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Configuration": "[0.1.0, )",
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Http": "[0.1.0, )",
+          "NETWebServer.Logging": "[0.1.0, )",
+          "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )",
           "NETWebServer.Store": "[0.1.0, )"
         }
@@ -236,6 +256,7 @@
       "netwebserver.proxy": {
         "type": "Project",
         "dependencies": {
+          "NETWebServer.Cache": "[0.1.0, )",
           "NETWebServer.Configuration": "[0.1.0, )",
           "NETWebServer.Core": "[0.1.0, )",
           "NETWebServer.Http": "[0.1.0, )",

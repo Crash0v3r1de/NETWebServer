@@ -9,9 +9,11 @@
     <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />
+    <ProjectReference Include="../../src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <ProjectReference Include="../../src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
     <ProjectReference Include="../../src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
     <None Include="nginx-balancing.json" CopyToOutputDirectory="PreserveNewest" />

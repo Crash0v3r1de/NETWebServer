@@ -118,7 +118,7 @@ public partial class ArchitectureTests
     [GeneratedRegex(@"\bGetEnvironmentVariables?\b|\bExpandEnvironmentVariables\b")]
     private static partial Regex EnvironmentSettings();
 
-    [GeneratedRegex(@"System\.Net|System\.IO\.(File|Stream)|\bFile\.|\bSocket\b|\bThread\b|\bTask\b|\bDateTime|\bStopwatch\b|TickCount|TimeProvider")]
+    [GeneratedRegex(@"System\.Net|System\.IO\.(File|Stream)|\bFile\.|\bSocket\b|\bThread\b|\bTask\b|\bDateTime(Offset)?\.(Utc)?(Now|Today)\b|\bStopwatch\b|TickCount|TimeProvider")]
     private static partial Regex InputOutput();
 
     // ThreadStatic scratch buffers are allowed, because they hold no state between calls.

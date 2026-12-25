@@ -22,6 +22,14 @@
         "resolved": "2.2.0",
         "contentHash": "biITWpwnMR7HUp43lAGU97DWq/4LfyXqqhuOK0Z4IuRP97KjQMOe/GKq3wE1KY21gNrc7OPO9HbAtQUvMKTImA=="
       },
+      "netwebserver.cache": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Logging": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )"
+        }
+      },
       "netwebserver.configuration": {
         "type": "Project",
         "dependencies": {
@@ -30,6 +38,19 @@
       },
       "netwebserver.core": {
         "type": "Project"
+      },
+      "netwebserver.logging": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Platform": "[0.1.0, )"
+        }
+      },
+      "netwebserver.platform": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
       },
       "netwebserver.protocols.cgi": {
         "type": "Project"

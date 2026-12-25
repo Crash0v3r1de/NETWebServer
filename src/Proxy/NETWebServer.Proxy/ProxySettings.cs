@@ -50,6 +50,11 @@ internal sealed class ProxySettings
     /// <summary>What is needed for a server that does not speak HTTP, or null.</summary>
     public AppSettings? App { get; init; }
 
+    /// <summary>How responses are stored, or null if they are not.</summary>
+    public CacheSettings? Cache { get; init; }
+
+    public required CacheSet Caches { get; init; }
+
     /// <summary>The servers for <see cref="Target"/>.</summary>
     public GroupUse? Servers { get; init; }
 

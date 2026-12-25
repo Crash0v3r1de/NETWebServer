@@ -109,6 +109,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Assert.Equal(0, Buffers.Rented);
         Assert.Equal(0, Budget.UsedBy(MemoryUse.Connections));
         Assert.Equal(0, Budget.UsedBy(MemoryUse.Store));
+        Assert.Equal(0, Budget.UsedBy(MemoryUse.Cache));
         Assert.DoesNotContain("[crit]", ErrorLog, StringComparison.Ordinal);
     }
 

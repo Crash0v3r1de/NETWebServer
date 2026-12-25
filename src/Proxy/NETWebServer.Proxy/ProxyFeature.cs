@@ -46,6 +46,7 @@ public sealed class ProxyFeature : IHttpFeature
         {
             // The groups are known first, because a location may come before the group it uses.
             var upstreams = new UpstreamSet();
+            var caches = new CacheSet();
             foreach (ConfigScope block in http.Children.Where(s => s.Context == "upstream"))
             {
                 UpstreamConfig config = block.Get<UpstreamConfig>();
@@ -68,7 +69,7 @@ public sealed class ProxyFeature : IHttpFeature
 
             foreach (ConfigScope server in http.Children.Where(s => s.Context == "server"))
             {
-                Build(server, upstreams, errors);
+                Build(server, upstreams, caches, errors);
             }
 
             if (errors.Count > 0)
@@ -88,6 +89,7 @@ public sealed class ProxyFeature : IHttpFeature
             {
                 handlers.Add(Phase.Content, new ProxyHandler(settings));
                 handlers.Attach(settings.Upstreams);
+                handlers.Attach(settings.Caches);
                 if (settings.App is not null)
                 {
                     handlers.Attach(settings.App);
@@ -96,7 +98,7 @@ public sealed class ProxyFeature : IHttpFeature
         }
     }
 
-    private static void Build(ConfigScope scope, UpstreamSet upstreams, List<ConfigProblem> errors)
+    private static void Build(ConfigScope scope, UpstreamSet upstreams, CacheSet caches, List<ConfigProblem> errors)
     {
         ProxyConfig[] used = [.. Protocols(scope).Where(p => p.Pass is not null)];
         if (used.Length > 1)
@@ -106,12 +108,12 @@ public sealed class ProxyFeature : IHttpFeature
 
         foreach (ProxyConfig config in used)
         {
-            config.Build(scope, upstreams, errors);
+            config.Build(scope, upstreams, caches, errors);
         }
 
         foreach (ConfigScope location in scope.Children.Where(s => s.Context == "location"))
         {
-            Build(location, upstreams, errors);
+            Build(location, upstreams, caches, errors);
         }
     }
 

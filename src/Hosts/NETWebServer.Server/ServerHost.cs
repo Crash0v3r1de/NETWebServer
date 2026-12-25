@@ -174,6 +174,14 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
                     request.Done?.Invoke(null);
                     break;
 
+                case ServerCommand.Purge when request.Report is null:
+                    _ = Task.Run(() => Purge(request));
+                    break;
+
+                case ServerCommand.Purge:
+                    request.Report();
+                    break;
+
                 case ServerCommand.Quit or ServerCommand.Stop:
                     Audit(NameOf(request.Command), null, request.Source, "");
                     request.Done?.Invoke(null);
@@ -404,6 +412,44 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             _retired.Remove(old);
             old.Http?.Dispose();
             old.Logs.Dispose();
+        }
+    }
+
+    /// <summary>Runs on another thread, because it can take long. The main thread reports the result.</summary>
+    private void Purge(CommandRequest request)
+    {
+        PurgeRequest purge = request.Purge!;
+        string? problem = null;
+        long? count = null;
+        try
+        {
+            count = purge.Run(_services.Shared);
+            problem = count is null ? $"no location uses a cache \"{purge.Zone}\"" : null;
+        }
+        catch (Exception e)
+        {
+            problem = $"unexpected error: {e.Message}";
+            _log.Write(LogLevel.Critical, LogEvent.UnhandledError, "a purge failed because of an error in the server", e);
+        }
+
+        try
+        {
+            _commands.Add(request with { Report = Report });
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException)
+        {
+            // The server has stopped in the meantime.
+        }
+
+        void Report()
+        {
+            if (count is not null)
+            {
+                _log.Write(LogLevel.Notice, LogEvent.CachePurged, $"deleted {count} responses: {purge}, requested by {request.Source}");
+            }
+
+            Audit("purge", problem, request.Source, purge.ToString());
+            request.Done?.Invoke(problem);
         }
     }
 

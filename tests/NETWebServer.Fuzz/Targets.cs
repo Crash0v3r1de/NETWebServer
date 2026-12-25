@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Text;
+using NETWebServer.Cache;
 using NETWebServer.Configuration;
 using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Dns;
@@ -22,6 +25,8 @@ internal static class Targets
         ["memcached"] = Memcached,
         ["dns"] = Dns,
         ["preface"] = Preface,
+        ["cache-file"] = CacheFile,
+        ["cache-headers"] = CacheHeaders,
         ["config"] = Config,
     };
 
@@ -189,6 +194,75 @@ internal static class Targets
         {
             throw new InvalidOperationException("adding one directive changed others");
         }
+    }
+
+    /// <summary>The start of a file in the cache folder, as it is and with checksums that fit.</summary>
+    private static void CacheFile(byte[] input, Random random)
+    {
+        StoredResponse.Read(input, out _);
+        if (input.Length < StoredResponse.FixedBytes)
+        {
+            return;
+        }
+
+        byte[] head = [.. input];
+        "NWSCAC01"u8.CopyTo(head);
+        BinaryPrimitives.WriteInt32LittleEndian(head.AsSpan(StoredResponse.FreshnessBytes), head.Length);
+        StoredResponse.WriteSums(head);
+        if (StoredResponse.Read(head, out Freshness? freshness) is not { } response)
+        {
+            return;
+        }
+
+        byte[] again = response.Write(freshness!);
+        StoredResponse? second = StoredResponse.Read(again, out Freshness? secondFreshness);
+        Require(second is not null && secondFreshness == freshness && second.Status == response.Status && second.Key.Span.SequenceEqual(response.Key.Span)
+            && second.Headers.Span.SequenceEqual(response.Headers.Span) && second.BodyLength == response.BodyLength, "writing back changed the file");
+
+        again[random.Next(again.Length)] ^= (byte)(1 << random.Next(8));
+        Require(StoredResponse.Read(again, out _) is null, "a changed file was accepted");
+    }
+
+    /// <summary>One header on each line. The first byte chooses what is ignored and whether there was a password.</summary>
+    private static void CacheHeaders(byte[] input, Random random)
+    {
+        const long Now = 1_800_000_000;
+        if (input.Length == 0)
+        {
+            return;
+        }
+
+        bool hadPassword = (input[0] & 1) != 0;
+        long? configured = (input[0] & 2) != 0 ? 60 : null;
+        var rules = new CacheRules(Now);
+        bool forbids = false, isForProxy = false, isShared = false;
+        foreach (string line in Encoding.Latin1.GetString(input.AsSpan(1)).Split('\n'))
+        {
+            string[] parts = line.Split(':', 2);
+            if (parts.Length < 2)
+            {
+                continue;
+            }
+
+            rules.Read(Encoding.Latin1.GetBytes(parts[0]), Encoding.Latin1.GetBytes(parts[1]), IgnoredHeaders.None);
+            string name = parts[0].ToUpperInvariant();
+            string value = parts[1].ToUpperInvariant().Replace('\t', ' ').Trim(' ');
+            Require(name != "SET-COOKIE" || rules.Decide(200, configured, hadPassword) is null, "a cookie was stored");
+            isForProxy |= name == "X-ACCEL-EXPIRES";
+            forbids |= name == "CACHE-CONTROL" && value is "NO-STORE" or "NO-CACHE" or "PRIVATE";
+            isShared |= name == "CACHE-CONTROL" && (value.Contains("PUBLIC", StringComparison.Ordinal) || value.Contains("S-MAXAGE", StringComparison.Ordinal));
+        }
+
+        if (rules.Decide(200, configured, hadPassword) is not { } freshness)
+        {
+            return;
+        }
+
+        Require(!forbids || isForProxy, "a response was stored against its own words");
+        Require(!hadPassword || isShared, "the answer to a password was stored for others");
+        Require(freshness.Until > Now && freshness.Until <= Now + int.MaxValue && freshness.Since <= Now, "impossible times");
+        Require(freshness is { WhileRevalidating: >= 0, IfError: >= 0 }, "negative times");
+        Require(rules.Vary is null || (rules.Vary != "*" && rules.Vary.Split(',').All(n => HttpSyntax.IsToken(Encoding.ASCII.GetBytes(n)))), "variants that nobody can tell apart");
     }
 
     private static int Count(IReadOnlyList<ConfigDirective> directives) =>

@@ -1,6 +1,3 @@
-using System.Buffers;
-using System.Buffers.Text;
-using System.Globalization;
 using System.Text;
 using NETWebServer.Core;
 using NETWebServer.Protocols.Http1;
@@ -51,11 +48,9 @@ internal static class Conditional
     {
         if (exchange.LastModified is { } seconds)
         {
-            Span<byte> date = stackalloc byte[29];
-            if (Utf8Formatter.TryFormat(DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime, date, out int length, new StandardFormat('R')))
-            {
-                exchange.AddHeader("Last-Modified"u8, date[..length]);
-            }
+            Span<byte> date = stackalloc byte[HttpDate.Length];
+            HttpDate.Write(date, seconds);
+            exchange.AddHeader("Last-Modified"u8, date);
         }
 
         if (!exchange.ETag.IsEmpty)
@@ -72,7 +67,7 @@ internal static class Conditional
         }
 
         return !exchange.TryGetHeader(KnownHeader.IfUnmodifiedSince, out ReadOnlySpan<byte> date)
-            || !TryParseDate(date, out long since)
+            || !HttpDate.TryParse(date, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out long since)
             || (exchange.LastModified is { } modified && modified <= since);
     }
 
@@ -86,7 +81,7 @@ internal static class Conditional
 
         return exchange.LastModified is { } modified
             && exchange.TryGetHeader(KnownHeader.IfModifiedSince, out ReadOnlySpan<byte> date)
-            && TryParseDate(date, out long since)
+            && HttpDate.TryParse(date, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out long since)
             && modified <= since;
     }
 
@@ -139,7 +134,7 @@ internal static class Conditional
 
         return value.EndsWith("\""u8)
             ? !value.StartsWith("W/"u8) && value.SequenceEqual(exchange.ETag.Span)
-            : TryParseDate(value, out long date) && exchange.LastModified == date;
+            : HttpDate.TryParse(value, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out long date) && exchange.LastModified == date;
     }
 
     internal enum RangeResult
@@ -233,31 +228,5 @@ internal static class Conditional
 
             list = list[(open + close + 2)..];
         }
-    }
-
-    internal static bool TryParseDate(ReadOnlySpan<byte> value, out long seconds)
-    {
-        seconds = 0;
-        if (value.Length == 29 && Utf8Parser.TryParse(value, out DateTimeOffset date, out int used, 'R') && used == 29)
-        {
-            seconds = date.ToUnixTimeSeconds();
-            return true;
-        }
-
-        // Two older forms that RFC 9110 still requires. They are rare, so a string does no harm.
-        if (value.Length is < 24 or > 40)
-        {
-            return false;
-        }
-
-        string[] formats = ["dddd, dd-MMM-yy HH:mm:ss 'GMT'", "ddd MMM d HH:mm:ss yyyy"];
-        bool ok = DateTimeOffset.TryParseExact(
-            Encoding.ASCII.GetString(value),
-            formats,
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal | DateTimeStyles.AllowInnerWhite,
-            out date);
-        seconds = ok ? date.ToUnixTimeSeconds() : 0;
-        return ok;
     }
 }

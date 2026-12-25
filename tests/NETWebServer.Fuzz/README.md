@@ -12,6 +12,8 @@ A small coverage-guided fuzzer. SharpFuzz adds coverage counters to a copy of th
 | `memcached` | Keys are always safe to send, and an answer counts only for the key that was asked for |
 | `dns` | Any answer is read without a failure, and gives only valid addresses and names |
 | `preface` | The PROXY protocol: a start never gives another result than the whole |
+| `cache-file` | A changed file is refused, and one with correct checksums gives back what was written |
+| `cache-headers` | What the headers of a response forbid is never stored, whatever stands beside it |
 | `config` | Parses or refuses with a position, writes back the same bytes, and finishes quickly |
 
 Run it with `tools/build/fuzz.ps1` or `fuzz.sh`:

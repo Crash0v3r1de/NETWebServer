@@ -477,4 +477,28 @@ public sealed class AppTests : ProxyTest
         Assert.Equal("", Body(await server.ExchangeAsync(Request("/", method: "HEAD"))));
         Assert.Equal("right", Body(await server.ExchangeAsync(Request("/b"))));
     }
+
+    // --- Cache ---
+
+    [Theory]
+    [InlineData("FastCgi")]
+    [InlineData("Uwsgi")]
+    [InlineData("Scgi")]
+    public async Task Answers_can_be_cached(string kind)
+    {
+        int count = 0;
+        await using var backend = new AppBackend(Kind(kind), c => c.Send(Answer(kind, $"Cache-Control: max-age=60\r\nETag: \"a\"\r\n\r\nanswer {Interlocked.Increment(ref count)}")));
+        await using TestServer server = Start(App(kind, backend, $"{Name(kind)}_cache apps;"), $"{Name(kind)}_cache_path cache keys_zone=apps:1m max_size=10m;");
+        foreach (string client in (string[])["", "If-None-Match: \"b\"\r\n", "Range: bytes=0-5\r\n"])
+        {
+            string response = await server.ExchangeAsync(Request("/a", client));
+            Assert.Contains("answer", response, StringComparison.Ordinal);
+        }
+
+        Assert.Equal("304", Status(await server.ExchangeAsync(Request("/a", "If-None-Match: \"a\"\r\n"))));
+        Assert.Equal(1, count);
+        Assert.Null(backend.Last["HTTP_RANGE"]);
+        await server.ExchangeAsync(Request("/b"));
+        Assert.Equal(2, count);
+    }
 }

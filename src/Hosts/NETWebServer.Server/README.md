@@ -7,11 +7,11 @@ The `netwebserver` program: command line, start and stop, reload, commands, and 
 
 ## Commands
 
-`netwebserver -s reload|reopen|quit|stop` sends one word over a local socket (`control_socket`, by default `run/control.sock` under the prefix) and waits for the result. On Linux the signals `HUP`, `USR1`, `QUIT`, `TERM` and `INT` work too.
+`netwebserver -s reload|reopen|quit|stop` sends one word over a local socket (`control_socket`, by default `run/control.sock` under the prefix) and waits for the result. `-s purge` sends the name of a cache and what to delete from it (`docs/caching.md`). On Linux the signals `HUP`, `USR1`, `QUIT`, `TERM` and `INT` work too.
 
 - The socket file can be used only by the server's account and administrators. On Linux the server also asks the kernel who is at the other end.
 - It never listens on the network.
-- One thread carries out all commands, one after another. Each is recorded in the audit log (`audit_log`, by default `logs/audit.log`). `netwebserver --check-audit file...` checks that log.
+- One thread carries out all commands, one after another. Only a purge runs beside it, because it may read many files. Each is recorded in the audit log (`audit_log`, by default `logs/audit.log`). `netwebserver --check-audit file...` checks that log.
 
 ## Reload
 
