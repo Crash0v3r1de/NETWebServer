@@ -56,6 +56,10 @@
            Text="$(MSBuildProjectName) (layer $(_NwsSelfLayer)) may not reference %(_NwsRefRow.Identity) (layer %(_NwsRefRow.Layer)). Only lower layers are allowed." />
   </Target>
 
+  <Target Name="NwsCheckThreadPool" BeforeTargets="CoreCompile" Condition="'$(PublishAot)' == 'true' and '$(UseWindowsThreadPool)' != 'false'">
+    <Error Code="NWS005" Text="$(MSBuildProjectName) must use the .NET thread pool. Reasons: docs/spikes/08-windows-thread-pool.md" />
+  </Target>
+
   <Target Name="NwsCheckDependencies" BeforeTargets="CollectPackageReferences;CoreCompile" Condition="'$(NwsArea)' == 'src'">
     <ItemGroup>
       <_NwsPackage Include="@(PackageReference)" Condition="'%(PackageReference.IsImplicitlyDefined)' != 'true'" />

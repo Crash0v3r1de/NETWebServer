@@ -34,6 +34,11 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AnalysisLevel>latest</AnalysisLevel>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!--
+      The Windows thread pool, which native builds use by default, can give one I/O record to two
+      operations: docs/spikes/08-windows-thread-pool.md
+    -->
+    <UseWindowsThreadPool>false</UseWindowsThreadPool>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
     <RestorePackagesWithLockFile Condition="'$(NwsArea)' != 'src'">true</RestorePackagesWithLockFile>

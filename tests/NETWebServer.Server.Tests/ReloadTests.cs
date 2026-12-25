@@ -130,7 +130,8 @@ public class ReloadTests(ITestOutputHelper output)
         for (int version = 1; version <= Reloads; version++)
         {
             server.Configure(Config(version));
-            Assert.Equal("ok", await server.ControlAsync("reload\n"));
+            string answer = await server.ControlAsync("reload\n");
+            Assert.True(answer == "ok", $"reload {version}: \"{answer}\", the program {(server.Process.HasExited ? $"ended with code {server.Process.ExitCode}" : "runs")}: {server.ErrorLog}");
             Volatile.Write(ref newest, version);
             if (version == Reloads / 2)
             {
