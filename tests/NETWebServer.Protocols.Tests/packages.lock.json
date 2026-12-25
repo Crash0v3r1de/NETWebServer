@@ -144,6 +144,12 @@
           "NETWebServer.Core": "[0.1.0, )"
         }
       },
+      "netwebserver.protocols.jwt": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
+      },
       "netwebserver.protocols.preface": {
         "type": "Project"
       }

@@ -136,8 +136,9 @@ internal sealed class Http2Backend : IAsyncDisposable
             {
                 socket = await _listener.AcceptSocketAsync();
             }
-            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            catch (Exception e) when (e is SocketException or ObjectDisposedException or InvalidOperationException)
             {
+                // It was stopped, perhaps between two calls.
                 return;
             }
 

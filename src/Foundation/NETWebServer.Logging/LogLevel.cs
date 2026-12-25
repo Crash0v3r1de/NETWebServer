@@ -76,6 +76,15 @@ public enum LogEvent
     RequestFailed = 3001,
     RequestLimited = 3002,
 
+    /// <summary>A password, key or token was not accepted.</summary>
+    AccessDenied = 3003,
+
+    /// <summary>The keys for checking tokens, or the server that decides about access, cannot be reached.</summary>
+    AuthorityUnavailable = 3004,
+
+    /// <summary>A copy of a request was not sent.</summary>
+    MirrorSkipped = 3005,
+
     // 4000: servers behind the proxy
     UpstreamFailed = 4000,
     UpstreamUnavailable = 4001,

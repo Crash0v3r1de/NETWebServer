@@ -12,6 +12,9 @@ public enum ZoneKind
 
     /// <summary>Requests that are open at the same time.</summary>
     Concurrency,
+
+    /// <summary>Requests in a period such as a day.</summary>
+    Quota,
 }
 
 /// <summary>A table of counters with a fixed size.</summary>
@@ -153,6 +156,56 @@ public sealed class LimitZone
             if (index >= 0 && --shard.Entries[index].Value == 0)
             {
                 shard.Remove(index);
+            }
+        }
+    }
+
+    /// <summary>Counts one more request in a period.</summary>
+    /// <param name="key">From <see cref="KeyFor"/>.</param>
+    /// <param name="period">The number of the period. Another number starts at zero again.</param>
+    /// <param name="max">The most requests in one period.</param>
+    /// <param name="used">How many there are now.</param>
+    /// <returns>False if the request is too much. It is not counted then.</returns>
+    public bool TryCount(UInt128 key, long period, long max, out long used)
+    {
+        Shard shard = ShardOf(key);
+        lock (shard)
+        {
+            int index = shard.Find(key);
+            if (index < 0)
+            {
+                shard.Add(key, evict: true, out index);
+            }
+
+            ref Entry entry = ref shard.Entries[index];
+            if (entry.Time != period)
+            {
+                entry.Time = period;
+                entry.Value = 0;
+            }
+
+            shard.Touch(index);
+            used = entry.Value;
+            if (used >= max)
+            {
+                return false;
+            }
+
+            used = ++entry.Value;
+            return true;
+        }
+    }
+
+    /// <summary>Takes back one <see cref="TryCount"/>, because the request was refused for another reason.</summary>
+    public void Uncount(UInt128 key, long period)
+    {
+        Shard shard = ShardOf(key);
+        lock (shard)
+        {
+            int index = shard.Find(key);
+            if (index >= 0 && shard.Entries[index].Time == period && shard.Entries[index].Value > 0)
+            {
+                shard.Entries[index].Value--;
             }
         }
     }

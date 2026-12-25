@@ -221,7 +221,7 @@ internal sealed class Http2Exchange : HttpExchange
 
     public override void StopReadingBody() => _session!.StopReading(this);
 
-    public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) =>
+    protected override ValueTask<int> ReadBodyCoreAsync(Memory<byte> buffer) =>
         buffer.IsEmpty ? throw new ArgumentException("The buffer is empty.", nameof(buffer)) : _session!.ReadBodyAsync(this, buffer);
 
     // --- Response ---

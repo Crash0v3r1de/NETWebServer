@@ -43,16 +43,20 @@ public sealed class HandlerSet
     private readonly List<(Phase Phase, IPhaseHandler Handler)> _handlers = [];
     private readonly List<(FilterOrder Order, IHeadFilter Filter)> _filters = [];
     private readonly List<object> _attached = [];
+    private readonly List<IAccessRule> _rules = [];
 
     public void Add(Phase phase, IPhaseHandler handler)
     {
-        if (phase is Phase.FindLocation or Phase.Log)
+        if (phase is Phase.FindLocation or Phase.Access or Phase.Log)
         {
-            throw new ArgumentException($"The {phase} phase belongs to the server itself.", nameof(phase));
+            throw new ArgumentException($"The {phase} phase belongs to the server itself, or has rules.", nameof(phase));
         }
 
         _handlers.Add((phase, handler));
     }
+
+    /// <summary>Adds a rule to the access phase. Rules are asked in the order they were added.</summary>
+    public void AddRule(IAccessRule rule) => _rules.Add(rule);
 
     /// <summary>Settings that variables need later. They are found with <see cref="LocationSettings.Find{T}"/>.</summary>
     public void Attach(object settings) => _attached.Add(settings);
@@ -64,5 +68,7 @@ public sealed class HandlerSet
     internal IHeadFilter[] FiltersToArray() => [.. _filters.OrderBy(f => f.Order).Select(f => f.Filter)];
 
     // OrderBy is stable, so handlers in one phase keep their order.
-    public IPhaseHandler[] ToArray() => [.. _handlers.OrderBy(h => h.Phase).Select(h => h.Handler)];
+    public IPhaseHandler[] ToArray(bool anyRule = false) =>
+        [.. (_rules.Count == 0 ? _handlers : _handlers.Append((Phase: Phase.Access, Handler: new AccessHandler([.. _rules], anyRule))))
+            .OrderBy(h => h.Phase).Select(h => h.Handler)];
 }

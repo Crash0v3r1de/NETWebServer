@@ -33,6 +33,44 @@ public class ControlTests
     }
 
     [Fact]
+    public async Task A_copy_of_a_request_survives_a_reload_but_does_not_keep_the_server_running()
+    {
+        using var shadow = new TcpListener(System.Net.IPAddress.Loopback, 0);
+        shadow.Start();
+        using var server = new RunningServer($$"""
+            http { server { listen 127.0.0.1:0;
+                location / { mirror /copy; root .; }
+                location = /copy { internal; proxy_pass http://{{shadow.LocalEndpoint}}$request_uri; }
+            } }
+            """);
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", server.Port(0));
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        var copies = new List<TcpClient>();
+        byte[] buffer = new byte[4096];
+        for (int i = 0; i < 2; i++)
+        {
+            await AskAsync(client);
+            copies.Add(await shadow.AcceptTcpClientAsync(cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(10), cancel));
+            int count = await copies[i].GetStream().ReadAsync(buffer, cancel);
+            Assert.StartsWith("GET / HTTP/1.1", Encoding.ASCII.GetString(buffer, 0, count), StringComparison.Ordinal);
+        }
+
+        server.Configure(Answering("two"));
+        Assert.Equal((0, "", ""), server.Signal("reload"));
+        Assert.Contains("two", await AskAsync(client), StringComparison.Ordinal);
+
+        // The other server answers after the configuration of the copy has gone.
+        await copies[0].GetStream().WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"u8.ToArray(), cancel);
+        Assert.Contains("two", await AskAsync(client), StringComparison.Ordinal);
+        Assert.DoesNotContain("[crit]", server.ErrorLog, StringComparison.Ordinal);
+
+        Assert.Equal(0, server.Signal("quit").ExitCode);
+        server.AssertEnds();
+        copies.ForEach(c => c.Dispose());
+    }
+
+    [Fact]
     public async Task A_bad_configuration_changes_nothing_and_is_explained()
     {
         using var server = new RunningServer(Answering("one"));

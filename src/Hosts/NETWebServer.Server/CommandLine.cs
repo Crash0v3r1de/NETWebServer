@@ -7,6 +7,8 @@ internal enum Command
     Dump,
     Send,
     CheckAudit,
+    NewApiKey,
+    HashPassword,
     Version,
     Help,
 }
@@ -23,12 +25,16 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
     /// <summary>The files for <see cref="Command.CheckAudit"/>, oldest first.</summary>
     public IReadOnlyList<string> AuditFiles { get; private init; } = [];
 
+    /// <summary>For <see cref="Command.NewApiKey"/> and <see cref="Command.HashPassword"/>.</summary>
+    public string UserName { get; private init; } = "";
+
     /// <summary>Started by the Windows service manager.</summary>
     public bool IsService { get; private init; }
 
     public const string Usage = """
         Usage: netwebserver [-c file] [-p prefix] [-t | -T | -s command | -v | -h]
                netwebserver --check-audit file...
+               netwebserver --new-api-key name | --hash-password name
 
           -c file     configuration file (default: conf/netwebserver.conf under the prefix)
           -p prefix   directory that relative paths start from (default: the program's directory)
@@ -46,6 +52,10 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
           -h          show this help and exit
           --check-audit file...
                       check that audit logs were not changed; give the oldest file first
+          --new-api-key name
+                      make a key for "auth_api_key", and the line for its file
+          --hash-password name
+                      ask for a password and make the line for "auth_basic_user_file"
         """;
 
     public static CommandLine? Parse(ReadOnlySpan<string> args, out string? error)
@@ -69,6 +79,14 @@ internal sealed record CommandLine(Command Command, string ConfigPath, string Pr
                     }
 
                     return new CommandLine(Command.CheckAudit, "", "") { AuditFiles = args[(i + 1)..].ToArray() };
+                case "--new-api-key" or "--hash-password":
+                    if (args.Length != 2 || i != 0 || args[1].Length is 0 or > 100 || args[1].Any(c => c is ':' or '#' || char.IsControl(c)))
+                    {
+                        error = $"{args[i]} needs a name without colons, and goes alone";
+                        return null;
+                    }
+
+                    return new CommandLine(args[0] == "--new-api-key" ? Command.NewApiKey : Command.HashPassword, "", "") { UserName = args[1] };
                 case "--service" when OperatingSystem.IsWindows():
                     service = true;
                     break;

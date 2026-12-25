@@ -29,7 +29,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 access_log access.log test;
                 keepalive_timeout 5s;
                 {{httpSettings}}
-                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
+                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{System.Text.RegularExpressions.Regex.Replace(serverSettings, @"\bDIR\b", _directory.Replace('\\', '/'))}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
         IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [_feature]];

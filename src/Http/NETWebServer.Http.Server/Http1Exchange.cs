@@ -236,7 +236,7 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
         return _connection!.UpgradeAsync(this);
     }
 
-    public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => _connection!.ReadBodyAsync(this, buffer);
+    protected override ValueTask<int> ReadBodyCoreAsync(Memory<byte> buffer) => _connection!.ReadBodyAsync(this, buffer);
 
     public override ValueTask EndAsync() => _connection!.EndAsync(this);
 

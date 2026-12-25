@@ -407,7 +407,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         // A long download may keep one for hours, so look less and less often.
         _retireDelay = _retireDelay * 2 < LastRetireDelay ? _retireDelay * 2 : LastRetireDelay;
         HashSet<object> used = _connections.CollectSettingsInUse();
-        foreach (Running old in _retired.Where(r => r.Http is null || !r.Http.Listeners.Any(used.Contains)).ToList())
+        foreach (Running old in _retired.Where(r => r.Http is null || (!r.Http.IsInUse && !r.Http.Listeners.Any(used.Contains))).ToList())
         {
             _retired.Remove(old);
             old.Http?.Dispose();

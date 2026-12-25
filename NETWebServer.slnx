@@ -12,6 +12,7 @@
     <Project Path="src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
+    <Project Path="src/Protocols/NETWebServer.Protocols.Jwt/NETWebServer.Protocols.Jwt.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
   </Folder>
   <Folder Name="/src/Proxy/">
@@ -24,6 +25,7 @@
   </Folder>
   <Folder Name="/src/Http/">
     <Project Path="src/Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
+    <Project Path="src/Http/NETWebServer.Http.Gateway/NETWebServer.Http.Gateway.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Metrics/NETWebServer.Http.Metrics.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <Project Path="src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />

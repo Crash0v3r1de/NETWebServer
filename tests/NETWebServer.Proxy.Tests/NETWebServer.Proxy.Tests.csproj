@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Access/NETWebServer.Http.Access.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Http.Gateway/NETWebServer.Http.Gateway.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Rewrite/NETWebServer.Http.Rewrite.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.StaticFiles/NETWebServer.Http.StaticFiles.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http.Server/NETWebServer.Http.Server.csproj" />

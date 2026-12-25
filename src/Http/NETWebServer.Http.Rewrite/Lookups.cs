@@ -21,6 +21,7 @@ internal static class MapDirective
 
         var exact = new Dictionary<string, ValueTemplate>(StringComparer.OrdinalIgnoreCase);
         var hosts = new HostNames<ValueTemplate>();
+        var hostResults = new List<ValueTemplate>();
         var patterns = new List<(ByteRegex Regex, int[] Slots, ValueTemplate Result)>();
         ValueTemplate? fallback = null;
         bool useHosts = context.Entries.Any(e => e.Name == "hostnames");
@@ -64,6 +65,7 @@ internal static class MapDirective
             else if (useHosts && HostName.Parse(key, out _) is { Kind: not HostNameKind.Exact } host)
             {
                 added = hosts.Add(host, result);
+                hostResults.Add(result);
             }
             else
             {
@@ -82,6 +84,8 @@ internal static class MapDirective
         {
             context.Error(1, $"variable \"${name}\" already exists");
         }
+
+        HttpVariables.Of(context.Scope).MarkSources(name, [source, fallback, .. exact.Values, .. patterns.Select(p => p.Result), .. hostResults]);
     }
 
     internal static ValueTemplate? Template(DirectiveContext context, ConfigDirective entry)
@@ -297,6 +301,8 @@ internal static class SplitClientsDirective
         {
             context.Error(1, $"variable \"${name}\" already exists");
         }
+
+        HttpVariables.Of(context.Scope).MarkSources(name, [source, .. parts.Select(p => p.Result)]);
     }
 
     /// <summary>The hash nginx uses, so that both servers put a client in the same group.</summary>

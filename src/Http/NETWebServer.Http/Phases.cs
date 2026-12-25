@@ -34,6 +34,39 @@ public enum PhaseResult
     EnterLocation,
 }
 
+/// <summary>What one rule says about a request.</summary>
+public enum AccessResult
+{
+    /// <summary>The rule is not about this request.</summary>
+    NoOpinion,
+    Allowed,
+
+    /// <summary>The answer is set. With status 401 or 403 another rule may still allow the request.</summary>
+    Denied,
+}
+
+/// <summary>Decides who may go on. All rules of a location are asked in the access phase, as <c>satisfy</c> says.</summary>
+public interface IAccessRule
+{
+    ValueTask<AccessResult> CheckAsync(HttpExchange exchange);
+}
+
+/// <summary>See <see cref="HttpExchange.Steps"/>.</summary>
+[Flags]
+public enum RequestSteps
+{
+    None = 0,
+
+    /// <summary>The <c>limit_req</c> lines whose key is known only after the access phase.</summary>
+    LateRateLimit = 1,
+    LateConnectionLimit = 2,
+    Quota = 4,
+    Mirror = 8,
+}
+
+/// <summary>The quota that has the least left. A limit of zero means that none was counted.</summary>
+public readonly record struct QuotaState(long Limit, long Remaining, long ResetSeconds);
+
 /// <summary>Knows the content type that belongs to the name in a request.</summary>
 public interface IContentTypes
 {

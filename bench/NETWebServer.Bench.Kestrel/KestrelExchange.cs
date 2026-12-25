@@ -99,7 +99,7 @@ internal sealed class KestrelExchange : HttpExchange
         return found;
     }
 
-    public override async ValueTask<int> ReadBodyAsync(Memory<byte> buffer)
+    protected override async ValueTask<int> ReadBodyCoreAsync(Memory<byte> buffer)
     {
         if (_bodyDone)
         {

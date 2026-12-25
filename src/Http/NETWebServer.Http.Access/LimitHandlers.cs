@@ -5,10 +5,13 @@ using NETWebServer.Store;
 
 namespace NETWebServer.Http.Access;
 
-/// <summary>Applies the <c>limit_req</c> lines of one location.</summary>
-internal sealed class RateLimitHandler(LimitSettings settings) : IPhaseHandler
+/// <summary>Applies <c>limit_req</c> lines of one location.</summary>
+/// <param name="settings">The settings of the location.</param>
+/// <param name="limits">The lines to apply.</param>
+/// <param name="late">Whether their keys are known only after the access phase.</param>
+internal sealed class RateLimitHandler(LimitSettings settings, IEnumerable<RateLimit> limits, bool late) : IPhaseHandler
 {
-    private readonly RateLimit[] _limits = [.. settings.Rates];
+    private readonly RateLimit[] _limits = [.. limits];
     private readonly bool _dryRun = settings.RateDryRun!.Value;
     private readonly int _status = settings.RateStatus!.Value;
     private readonly LogLevel _level = settings.RateLevel!.Value;
@@ -16,14 +19,15 @@ internal sealed class RateLimitHandler(LimitSettings settings) : IPhaseHandler
     public ValueTask<PhaseResult> HandleAsync(HttpExchange exchange)
     {
         // Once for each request, also when it is redirected inside the server.
-        if (exchange.RateLimit != LimitStatus.None)
+        if (late ? exchange.Steps.HasFlag(RequestSteps.LateRateLimit) : exchange.RateLimit != LimitStatus.None)
         {
             return new ValueTask<PhaseResult>(PhaseResult.Next);
         }
 
         long now = PreciseTime.Milliseconds;
         long delay = 0;
-        exchange.RateLimit = LimitStatus.Passed;
+        exchange.Steps |= late ? RequestSteps.LateRateLimit : RequestSteps.None;
+        exchange.RateLimit = exchange.RateLimit == LimitStatus.None ? LimitStatus.Passed : exchange.RateLimit;
         Span<UInt128> keys = stackalloc UInt128[Math.Min(_limits.Length, 16)];
         for (int i = 0; i < _limits.Length; i++)
         {
@@ -99,18 +103,20 @@ internal sealed class RateLimitHandler(LimitSettings settings) : IPhaseHandler
     }
 }
 
-/// <summary>Applies the <c>limit_conn</c> lines of one location.</summary>
+/// <summary>Applies <c>limit_conn</c> lines of one location, as <see cref="RateLimitHandler"/>.</summary>
 internal sealed class ConnectionLimitHandler : IPhaseHandler
 {
     private readonly ConnectionLimit[] _limits;
+    private readonly bool _late;
     private readonly bool _dryRun;
     private readonly int _status;
     private readonly LogLevel _level;
     private readonly ObjectPool<Ticket> _tickets;
 
-    public ConnectionLimitHandler(LimitSettings settings)
+    public ConnectionLimitHandler(LimitSettings settings, IEnumerable<ConnectionLimit> limits, bool late)
     {
-        _limits = [.. settings.Connections];
+        _limits = [.. limits];
+        _late = late;
         _dryRun = settings.ConnectionDryRun!.Value;
         _status = settings.ConnectionStatus!.Value;
         _level = settings.ConnectionLevel!.Value;
@@ -119,12 +125,13 @@ internal sealed class ConnectionLimitHandler : IPhaseHandler
 
     public ValueTask<PhaseResult> HandleAsync(HttpExchange exchange)
     {
-        if (exchange.ConnectionLimit != LimitStatus.None)
+        if (_late ? exchange.Steps.HasFlag(RequestSteps.LateConnectionLimit) : exchange.ConnectionLimit != LimitStatus.None)
         {
             return new ValueTask<PhaseResult>(PhaseResult.Next);
         }
 
-        exchange.ConnectionLimit = LimitStatus.Passed;
+        exchange.Steps |= _late ? RequestSteps.LateConnectionLimit : RequestSteps.None;
+        exchange.ConnectionLimit = exchange.ConnectionLimit == LimitStatus.None ? LimitStatus.Passed : exchange.ConnectionLimit;
         foreach (ConnectionLimit limit in _limits)
         {
             if (!limit.Zone.TryGetKey(exchange, out UInt128 key))

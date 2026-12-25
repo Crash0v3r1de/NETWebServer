@@ -73,7 +73,7 @@ public static class Variables
             w.Append(e.Protocol);
             return true;
         },
-        ["request_method"] = static (e, ref w) => Bytes(e.MethodName, ref w),
+        ["request_method"] = static (e, ref w) => Bytes(e.ClientMethodName, ref w),
         ["request_uri"] = static (e, ref w) => Bytes(e.RawTarget, ref w),
         ["uri"] = static (e, ref w) => Bytes(e.Path, ref w),
         ["document_uri"] = static (e, ref w) => Bytes(e.Path, ref w),
@@ -142,8 +142,11 @@ public static class Variables
         ["ssl_client_fingerprint"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(c.Thumbprint.ToLowerInvariant(), ref w),
         ["ssl_client_escaped_cert"] = static (e, ref w) => e.Tls?.ClientCertificate is { } c && Text(Uri.EscapeDataString(c.ExportCertificatePem()), ref w),
 
-        // Set by authentication, which arrives in M7.
-        ["remote_user"] = static (_, ref _) => false,
+        // Empty until the user is verified. nginx shows what the client claims.
+        ["remote_user"] = static (e, ref w) => !e.User.IsEmpty && Bytes(e.User.Span, ref w),
+        ["quota_limit"] = static (e, ref w) => e.Quota.Limit > 0 && Number(e.Quota.Limit, ref w),
+        ["quota_remaining"] = static (e, ref w) => e.Quota.Limit > 0 && Number(e.Quota.Remaining, ref w),
+        ["quota_reset"] = static (e, ref w) => e.Quota.Limit > 0 && Number(e.Quota.ResetSeconds, ref w),
     }.ToFrozenDictionary();
 
     /// <summary>Finds a variable, including the families <c>http_*</c> and <c>arg_*</c>.</summary>

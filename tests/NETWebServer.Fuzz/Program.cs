@@ -13,7 +13,7 @@ internal static class Program
 
     private static readonly byte[] Coverage = GC.AllocateArray<byte>(MapSize, pinned: true);
 
-    private static readonly string[] Instrumented = ["NETWebServer.Protocols.Http1", "NETWebServer.Protocols.Dns", "NETWebServer.Protocols.Cgi", "NETWebServer.Protocols.Http2", "NETWebServer.Protocols.Preface", "NETWebServer.Cache", "NETWebServer.Configuration"];
+    private static readonly string[] Instrumented = ["NETWebServer.Protocols.Http1", "NETWebServer.Protocols.Dns", "NETWebServer.Protocols.Cgi", "NETWebServer.Protocols.Http2", "NETWebServer.Protocols.Jwt", "NETWebServer.Protocols.Preface", "NETWebServer.Cache", "NETWebServer.Configuration"];
 
     private static int Main(string[] args)
     {

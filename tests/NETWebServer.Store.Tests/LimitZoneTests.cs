@@ -107,6 +107,52 @@ public class LimitZoneTests
     }
 
     [Fact]
+    public void Counts_requests_in_a_period()
+    {
+        var zone = new LimitZone(ZoneKind.Quota, LimitZone.MinBytes);
+        UInt128 key = zone.KeyFor("a"u8);
+        for (int i = 1; i <= 3; i++)
+        {
+            Assert.True(zone.TryCount(key, 7, 3, out long used));
+            Assert.Equal(i, used);
+        }
+
+        Assert.False(zone.TryCount(key, 7, 3, out long full));
+        Assert.Equal(3, full);
+        Assert.True(zone.TryCount(zone.KeyFor("b"u8), 7, 3, out _));
+
+        // One is given back, but not to a period that has ended.
+        zone.Uncount(key, 6);
+        Assert.False(zone.TryCount(key, 7, 3, out _));
+        zone.Uncount(key, 7);
+        Assert.True(zone.TryCount(key, 7, 3, out _));
+
+        Assert.True(zone.TryCount(key, 8, 3, out long next));
+        Assert.Equal(1, next);
+        zone.Uncount(key, 8);
+        zone.Uncount(key, 8);
+        zone.Uncount(zone.KeyFor("unknown"u8), 8);
+        Assert.True(zone.TryCount(key, 8, 1, out next));
+        Assert.Equal(1, next);
+        Assert.False(zone.TryCount(zone.KeyFor("c"u8), 8, 0, out _));
+    }
+
+    [Fact]
+    public void A_full_quota_zone_forgets_the_key_that_was_used_longest_ago()
+    {
+        var zone = new LimitZone(ZoneKind.Quota, LimitZone.MinBytes);
+        UInt128 busy = zone.KeyFor("busy"u8);
+        for (int i = 0; i < zone.Capacity * 3; i++)
+        {
+            Assert.Equal(i < 2, zone.TryCount(busy, 1, 2, out _));
+            zone.TryCount(zone.KeyFor(BitConverter.GetBytes(i)), 1, 2, out _);
+        }
+
+        Assert.Equal(zone.Capacity, zone.Count);
+        Assert.True(zone.Overflows > 0);
+    }
+
+    [Fact]
     public void Two_zones_have_different_keys_for_one_value() =>
         Assert.NotEqual(new LimitZone(ZoneKind.Rate, LimitZone.MinBytes).KeyFor("a"u8), new LimitZone(ZoneKind.Rate, LimitZone.MinBytes).KeyFor("a"u8));
 

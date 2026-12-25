@@ -32,11 +32,11 @@ internal sealed class AddressRules : IConfigSettings
     }
 }
 
-internal sealed class AddressHandler(AddressRules settings) : IPhaseHandler
+internal sealed class AddressHandler(AddressRules settings) : IAccessRule
 {
     private readonly (AddressRange Range, bool Allow)[] _rules = [.. settings.Rules];
 
-    public ValueTask<PhaseResult> HandleAsync(HttpExchange exchange)
+    public ValueTask<AccessResult> CheckAsync(HttpExchange exchange)
     {
         UInt128 address = AddressRange.KeyOf(exchange.Client);
         foreach ((AddressRange range, bool allow) in _rules)
@@ -45,14 +45,14 @@ internal sealed class AddressHandler(AddressRules settings) : IPhaseHandler
             {
                 if (allow)
                 {
-                    break;
+                    return new ValueTask<AccessResult>(AccessResult.Allowed);
                 }
 
                 ErrorPages.Set(exchange, 403);
-                return new ValueTask<PhaseResult>(PhaseResult.Done);
+                return new ValueTask<AccessResult>(AccessResult.Denied);
             }
         }
 
-        return new ValueTask<PhaseResult>(PhaseResult.Next);
+        return new ValueTask<AccessResult>(AccessResult.NoOpinion);
     }
 }

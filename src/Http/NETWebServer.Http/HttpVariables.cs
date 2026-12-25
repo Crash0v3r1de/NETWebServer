@@ -9,7 +9,11 @@ namespace NETWebServer.Http;
 public sealed class HttpVariables : IConfigSettings
 {
     private readonly Dictionary<string, Entry> _entries = [];
-    private readonly List<(string Prefix, Func<string, VariableGetter> Create)> _families = [];
+    private readonly List<(string Prefix, Func<string, VariableGetter> Create, bool IsVerified)> _families = [];
+
+    // Known only after the access phase, by themselves or because they are made from such variables.
+    private readonly HashSet<string> _verified = ["remote_user"];
+    private readonly Dictionary<string, IEnumerable<string>> _sources = [];
 
     /// <summary>How many variables a request must have room for.</summary>
     public int Count { get; private set; }
@@ -88,6 +92,43 @@ public sealed class HttpVariables : IConfigSettings
         return entry.Index;
     }
 
+    /// <summary>Marks a variable whose value comes from the access phase, such as who the user is.</summary>
+    public void MarkVerified(string name) => _verified.Add(name.ToLowerInvariant());
+
+    /// <summary>Says from which others a variable is made.</summary>
+    public void MarkSources(string name, IEnumerable<ValueTemplate?> templates) =>
+        _sources[name.ToLowerInvariant()] = [.. templates.SelectMany(t => t?.VariableNames ?? []).Distinct()];
+
+    /// <summary>
+    /// Whether a value is known only after the access phase. A limit with such a key must come
+    /// later, because an empty key is not limited.
+    /// </summary>
+    public bool IsVerified(ValueTemplate template)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        var open = new Stack<string>(template.VariableNames);
+        var seen = new HashSet<string>();
+        while (open.TryPop(out string? name))
+        {
+            if (!seen.Add(name))
+            {
+                continue;
+            }
+
+            if (_verified.Contains(name) || _families.Exists(f => f.IsVerified && name.StartsWith(f.Prefix, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+
+            foreach (string source in _sources.GetValueOrDefault(name) ?? [])
+            {
+                open.Push(source);
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Adds a variable that is computed when it is used. Returns false if the name is taken.</summary>
     public bool Define(string name, VariableGetter getter)
     {
@@ -132,7 +173,8 @@ public sealed class HttpVariables : IConfigSettings
     /// <summary>Adds every variable whose name starts with a prefix, such as <c>upstream_http_</c>.</summary>
     /// <param name="prefix">The start of the names, in lower case.</param>
     /// <param name="create">Makes the variable for the rest of the name. It is called only for names that are used.</param>
-    public void DefineFamily(string prefix, Func<string, VariableGetter> create) => _families.Add((prefix, create));
+    /// <param name="isVerified">See <see cref="MarkVerified"/>.</param>
+    public void DefineFamily(string prefix, Func<string, VariableGetter> create, bool isVerified = false) => _families.Add((prefix, create, isVerified));
 
     /// <summary>Whether the configuration uses a variable whose name starts like this. Known once all directives are read.</summary>
     public bool UsesFamily(string prefix) => _entries.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal));
@@ -172,7 +214,7 @@ public sealed class HttpVariables : IConfigSettings
     {
         foreach ((string name, Entry entry) in _entries.Where(e => e.Value.Getter is null))
         {
-            (string? prefix, Func<string, VariableGetter>? create) = _families.Find(f => name.Length > f.Prefix.Length && name.StartsWith(f.Prefix, StringComparison.Ordinal));
+            (string? prefix, Func<string, VariableGetter>? create, _) = _families.Find(f => name.Length > f.Prefix.Length && name.StartsWith(f.Prefix, StringComparison.Ordinal));
             if (create is not null)
             {
                 entry.Getter = create(name[prefix!.Length..]);

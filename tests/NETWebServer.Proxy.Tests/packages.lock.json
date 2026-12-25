@@ -171,6 +171,18 @@
           "NETWebServer.Store": "[0.1.0, )"
         }
       },
+      "netwebserver.http.gateway": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Configuration": "[0.1.0, )",
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Http": "[0.1.0, )",
+          "NETWebServer.Logging": "[0.1.0, )",
+          "NETWebServer.Net": "[0.1.0, )",
+          "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Protocols.Jwt": "[0.1.0, )"
+        }
+      },
       "netwebserver.http.rewrite": {
         "type": "Project",
         "dependencies": {
@@ -253,6 +265,12 @@
         }
       },
       "netwebserver.protocols.http2": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
+      },
+      "netwebserver.protocols.jwt": {
         "type": "Project",
         "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"

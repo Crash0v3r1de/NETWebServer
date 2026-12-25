@@ -22,15 +22,20 @@ public sealed class ValueTemplate
 {
     private readonly Part[] _parts;
     private readonly byte[]? _constant;
+    private readonly string[] _names;
 
-    private ValueTemplate(List<Part> parts)
+    private ValueTemplate(List<Part> parts, params string[] names)
     {
+        _names = names;
         _parts = [.. parts];
         if (parts.TrueForAll(p => p.Getter is null))
         {
             _constant = [.. parts.SelectMany(p => p.Text!)];
         }
     }
+
+    /// <summary>The variables in it, in lower case.</summary>
+    internal IReadOnlyList<string> VariableNames => _names;
 
     public bool IsConstant => _constant is not null;
 
@@ -69,16 +74,18 @@ public sealed class ValueTemplate
     {
         ArgumentNullException.ThrowIfNull(variables);
         var parts = new List<Part>();
+        var names = new List<string>();
         error = Split(
             text,
             literal => parts.Add(new Part(Encoding.UTF8.GetBytes(literal), null, false)),
             name =>
             {
                 VariableGetter getter = variables.Reference(name, location, out bool isPath);
+                names.Add(name.ToLowerInvariant());
                 parts.Add(new Part(null, getter, isPath));
                 return true;
             });
-        return error is null ? new ValueTemplate(parts) : null;
+        return error is null ? new ValueTemplate(parts, [.. names]) : null;
     }
 
     /// <summary>Goes through text with variables. Returns an error message, or null.</summary>

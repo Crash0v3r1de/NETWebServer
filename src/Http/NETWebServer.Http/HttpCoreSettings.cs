@@ -58,6 +58,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("default_type", All, 1, 1, SetDefaultType),
         new("log_format", ["http"], 2, 64, SetLogFormat) { Repeatable = true },
         new("internal", ["location"], 0, 0, c => Of(c).IsInternal = true),
+        new("satisfy", All, 1, 1, SetSatisfy),
         new("error_page", All, 2, 64, SetErrorPage) { Repeatable = true },
         new("access_log", All, 1, 4, SetAccessLog) { Repeatable = true },
         .. TlsSettings.Directives,
@@ -94,6 +95,9 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     public int? KeepAliveRequests { get; private set; }
 
+    /// <summary>Whether one rule is enough, or all of them must allow a request.</summary>
+    public bool? SatisfyAny { get; private set; }
+
     public bool? Http2 { get; private set; }
 
     public int? Http2MaxStreams { get; private set; }
@@ -120,6 +124,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         SendTimeout ??= from?.SendTimeout ?? TimeSpan.FromSeconds(30);
         KeepAliveTimeout ??= from?.KeepAliveTimeout ?? TimeSpan.FromSeconds(75);
         KeepAliveRequests ??= from?.KeepAliveRequests ?? 1000;
+        SatisfyAny ??= from?.SatisfyAny ?? false;
         Http2 ??= from?.Http2 ?? false;
         Http2MaxStreams ??= from?.Http2MaxStreams ?? 128;
         MaxBodyBytes ??= from?.MaxBodyBytes ?? 1024 * 1024;
@@ -149,6 +154,16 @@ public sealed class HttpCoreSettings : IConfigSettings
     }
 
     private static HttpCoreSettings Of(DirectiveContext c) => c.Scope.Get<HttpCoreSettings>();
+
+    private static void SetSatisfy(DirectiveContext c)
+    {
+        if (c.Arg(0) is not ("all" or "any"))
+        {
+            c.Error(0, "\"satisfy\" must be \"all\" or \"any\"");
+        }
+
+        Of(c).SatisfyAny = c.Arg(0) == "any";
+    }
 
     private static void SetLocation(DirectiveContext c)
     {

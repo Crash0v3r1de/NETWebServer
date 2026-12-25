@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.Versioning;
 using System.Text;
 using NETWebServer.Configuration;
+using NETWebServer.Http.Gateway;
 using NETWebServer.Logging;
 using NETWebServer.Platform;
 
@@ -33,6 +34,15 @@ internal static class Program
                 return CheckAudit(options.AuditFiles);
             case Command.Send:
                 return Send(options);
+            case Command.NewApiKey:
+                (string key, string line) = ApiKey.Create(options.UserName);
+                Console.Error.WriteLine("The key, for the program that calls. It cannot be shown again:");
+                Console.WriteLine(key);
+                Console.Error.WriteLine("The line for \"auth_api_key_file\":");
+                Console.WriteLine(line);
+                return 0;
+            case Command.HashPassword:
+                return HashPassword(options.UserName);
         }
 
         if (options is { IsService: true, Command: Command.Run } && OperatingSystem.IsWindows())
@@ -42,6 +52,55 @@ internal static class Program
 
         using Commands? commands = options.Command == Command.Run ? new Commands() : null;
         return Load(options, commands, new ServiceNotifier());
+    }
+
+    /// <summary>The password is never a parameter, because other users can see those of every program.</summary>
+    private static int HashPassword(string name)
+    {
+        string? password;
+        if (Console.IsInputRedirected)
+        {
+            password = Console.ReadLine();
+        }
+        else
+        {
+            Console.Error.Write("Password: ");
+            password = ReadHidden();
+            Console.Error.Write("Again: ");
+            if (ReadHidden() != password)
+            {
+                Console.Error.WriteLine("netwebserver: the passwords are not the same");
+                return 1;
+            }
+        }
+
+        if (string.IsNullOrEmpty(password))
+        {
+            Console.Error.WriteLine("netwebserver: there is no password");
+            return 1;
+        }
+
+        Console.WriteLine($"{name}:{PasswordHash.Create(password)}");
+        return 0;
+    }
+
+    private static string ReadHidden()
+    {
+        var text = new StringBuilder();
+        while (Console.ReadKey(intercept: true) is { Key: not ConsoleKey.Enter } key)
+        {
+            if (key.Key != ConsoleKey.Backspace)
+            {
+                text.Append(key.KeyChar);
+            }
+            else if (text.Length > 0)
+            {
+                text.Length--;
+            }
+        }
+
+        Console.Error.WriteLine();
+        return text.ToString();
     }
 
     private static int Load(CommandLine options, Commands? commands, ServiceNotifier service)

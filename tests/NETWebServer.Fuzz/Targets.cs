@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Text;
 using NETWebServer.Cache;
 using NETWebServer.Configuration;
@@ -7,6 +9,7 @@ using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Dns;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Protocols.Http2;
+using NETWebServer.Protocols.Jwt;
 using NETWebServer.Protocols.Preface;
 
 namespace NETWebServer.Fuzz;
@@ -16,6 +19,10 @@ internal static class Targets
     private static readonly Http1RequestParser Parser = new(Http1Oracle.MaxHeaders);
     private static readonly Http1ResponseParser Response = new(Http1Oracle.MaxHeaders);
     private static readonly Http1ResponseParser PiecewiseResponse = new(Http1Oracle.MaxHeaders);
+
+    private static readonly byte[] Secret = SHA256.HashData("fuzz"u8);
+    private static readonly JwtKeySet SecretKeys = JwtKeySet.Parse(
+        Encoding.ASCII.GetBytes($$"""{"keys":[{"kty":"oct","kid":"k","k":"{{Base64Url.EncodeToString(Secret)}}"}]}"""), out _)!;
 
     public static readonly Dictionary<string, Action<byte[], Random>> All = new()
     {
@@ -31,6 +38,7 @@ internal static class Targets
         ["cache-headers"] = CacheHeaders,
         ["config"] = Config,
         ["hpack"] = Hpack,
+        ["jwt"] = Jwt,
     };
 
     private static void Http1Head(byte[] input, Random random)
@@ -294,6 +302,53 @@ internal static class Targets
             Require(again.All.SequenceEqual(headers.All.Select(h => (h.Name.ToLowerInvariant(), h.Value))), "a header has changed");
             input = input[(1 + length)..];
         }
+    }
+
+    /// <summary>The first byte says what the rest is: a token (T), a key set (K), or header and claims that get a real signature (S).</summary>
+    private static void Jwt(byte[] input, Random random)
+    {
+        if (input.Length == 0)
+        {
+            return;
+        }
+
+        ReadOnlySpan<byte> rest = input.AsSpan(1);
+        if (input[0] == 'K')
+        {
+            JwtKeySet? set = JwtKeySet.Parse(rest.ToArray(), out string? problem);
+            Require(set is not null || problem is not null, "a key set was refused without a reason");
+            return;
+        }
+
+        byte[] text = rest.ToArray();
+        if (input[0] == 'S')
+        {
+            int line = rest.IndexOf((byte)'\n');
+            string signed = $"{Base64Url.EncodeToString(rest[..Math.Max(line, 0)])}.{Base64Url.EncodeToString(rest[(line + 1)..])}";
+            byte[] signature = HMACSHA256.HashData(Secret, Encoding.ASCII.GetBytes(signed));
+            text = Encoding.ASCII.GetBytes($"{signed}.{Base64Url.EncodeToString(signature)}");
+        }
+
+        if (JwtToken.Parse(text, out string? reason) is not { } token)
+        {
+            Require(reason is not null, "a token was refused without a reason");
+            return;
+        }
+
+        bool isValid = token.CheckSignature(SecretKeys, JwtAlgorithms.HS256 | JwtAlgorithms.PublicKey) == JwtSignature.Valid;
+        Require(isValid == (input[0] == 'S' && token.AlgorithmName == "HS256" && token.KeyId is null or "k"), "the signature got the wrong answer");
+        Require(token.CheckSignature(SecretKeys, JwtAlgorithms.PublicKey) != JwtSignature.Valid, "an algorithm was used that is not allowed");
+        bool isGood = token.CheckClaims(new JwtRules { Leeway = TimeSpan.FromSeconds(60) }, DateTimeOffset.FromUnixTimeSeconds(1_800_000_000)) is null;
+        var writer = new ByteWriter(new byte[64]);
+        bool hasEnd = token.WriteClaim(["exp"], ref writer);
+        Require(!isGood || hasEnd, "a token without an end is good");
+        Require(!isGood || token.CheckClaims(new JwtRules(), DateTimeOffset.FromUnixTimeSeconds(253402300799)) is not null, "a token never ends");
+
+        // Too little room must only cut the value.
+        writer = new ByteWriter(new byte[random.Next(20)]);
+        token.WriteHeader(["alg"], ref writer);
+        token.WriteClaim(["a", "b"], ref writer);
+        token.WriteClaim(["a"], ref writer);
     }
 
     private sealed class HeaderList : IHeaderSink

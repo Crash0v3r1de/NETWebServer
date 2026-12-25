@@ -39,6 +39,13 @@ public class RequestPipeline(ErrorLog log)
         return RunPhasesAsync(exchange);
     }
 
+    /// <summary>Handles what the server asks for itself. The path is set already.</summary>
+    internal ValueTask<bool> RunSubRequestAsync(SubRequest exchange)
+    {
+        exchange.Location = exchange.Server.Root;
+        return RunPhasesAsync(exchange);
+    }
+
     /// <summary>Writes the access log entry. Call it once, after the response has been sent or has failed.</summary>
     public void Log(HttpExchange exchange)
     {

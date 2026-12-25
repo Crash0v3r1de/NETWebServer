@@ -16,6 +16,10 @@ public sealed class AccessFeature : IHttpFeature
         new("limit_conn_zone", ["http"], 2, 2, LimitDirectives.AddConnectionZone) { Repeatable = true },
         new("limit_req", All, 1, 3, LimitDirectives.AddRate) { Repeatable = true },
         new("limit_conn", All, 2, 2, LimitDirectives.AddConnections) { Repeatable = true },
+        new("quota_zone", ["http"], 3, 3, QuotaSettings.AddZone) { Repeatable = true },
+        new("quota", All, 2, 2, QuotaSettings.Add) { Repeatable = true },
+        new("quota_status", All, 1, 1, c => c.Scope.Get<QuotaSettings>().Status = (int)c.Number(0, 400, 599)),
+        new("quota_headers", All, 1, 1, c => c.Scope.Get<QuotaSettings>().SendsHeaders = c.Flag(0)),
         new("limit_req_status", All, 1, 1, c => Limits(c).RateStatus = (int)c.Number(0, 400, 599)),
         new("limit_conn_status", All, 1, 1, c => Limits(c).ConnectionStatus = (int)c.Number(0, 400, 599)),
         new("limit_req_log_level", All, 1, 1, c => Limits(c).RateLevel = LimitDirectives.Level(c)),
@@ -33,6 +37,7 @@ public sealed class AccessFeature : IHttpFeature
         root.Inherit<AddressRules>();
         root.Inherit<LimitZones>();
         root.Inherit<LimitSettings>();
+        root.Inherit<QuotaSettings>();
         root.Inherit<HeaderSettings>();
     }
 
@@ -60,20 +65,40 @@ public sealed class AccessFeature : IHttpFeature
         LimitSettings limits = location.Get<LimitSettings>();
         if (limits.Rates.Count > 0)
         {
-            handlers.Add(Phase.PreAccess, new RateLimitHandler(limits));
+            foreach (IGrouping<bool, RateLimit> group in limits.Rates.GroupBy(r => IsLate(location, r.Zone)))
+            {
+                handlers.Add(group.Key ? Phase.PostAccess : Phase.PreAccess, new RateLimitHandler(limits, group, group.Key));
+            }
+
             limits.Rates.ForEach(r => handlers.Attach(r.Zone));
         }
 
         if (limits.Connections.Count > 0)
         {
-            handlers.Add(Phase.PreAccess, new ConnectionLimitHandler(limits));
+            foreach (IGrouping<bool, ConnectionLimit> group in limits.Connections.GroupBy(r => IsLate(location, r.Zone)))
+            {
+                handlers.Add(group.Key ? Phase.PostAccess : Phase.PreAccess, new ConnectionLimitHandler(limits, group, group.Key));
+            }
+
             limits.Connections.ForEach(c => handlers.Attach(c.Zone));
         }
 
         AddressRules rules = location.Get<AddressRules>();
         if (rules.Rules.Count > 0)
         {
-            handlers.Add(Phase.Access, new AddressHandler(rules));
+            handlers.AddRule(new AddressHandler(rules));
+        }
+
+        QuotaSettings quotas = location.Get<QuotaSettings>();
+        if (quotas.Quotas.Count > 0)
+        {
+            // Always after the access phase, so that a refused request costs nobody anything.
+            handlers.Add(Phase.PostAccess, new QuotaHandler(quotas));
+            quotas.Quotas.ForEach(q => handlers.Attach(q.Zone));
+            if (quotas.SendsHeaders!.Value)
+            {
+                handlers.AddFilter(FilterOrder.Headers, new QuotaFilter());
+            }
         }
 
         HeaderSettings headers = location.Get<HeaderSettings>();
@@ -82,6 +107,9 @@ public sealed class AccessFeature : IHttpFeature
             handlers.AddFilter(FilterOrder.Headers, new HeaderFilter(headers));
         }
     }
+
+    /// <summary>A key made from who the user is would be empty before the access phase, and an empty key is not limited.</summary>
+    private static bool IsLate(ConfigScope scope, ZoneUse zone) => HttpVariables.Of(scope).IsVerified(zone.Key);
 
     private static LimitSettings Limits(DirectiveContext c) => c.Scope.Get<LimitSettings>();
 

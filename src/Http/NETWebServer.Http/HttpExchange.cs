@@ -75,6 +75,9 @@ public abstract class HttpExchange
     /// <summary>The method as sent.</summary>
     public abstract ReadOnlySpan<byte> MethodName { get; }
 
+    /// <summary>The method of the client's request, also while the server asks something for itself on the way.</summary>
+    public virtual ReadOnlySpan<byte> ClientMethodName => MethodName;
+
     /// <summary>The target as sent, for logs.</summary>
     public abstract ReadOnlySpan<byte> RawTarget { get; }
 
@@ -91,7 +94,7 @@ public abstract class HttpExchange
     public abstract ReadOnlySpan<byte> Host { get; }
 
     /// <summary>Whether the client used TLS.</summary>
-    public bool IsSecure => Tls is not null;
+    public virtual bool IsSecure => Tls is not null;
 
     /// <summary>Facts about the TLS connection, or null without TLS.</summary>
     public TlsTransport? Tls { get; protected set; }
@@ -189,6 +192,24 @@ public abstract class HttpExchange
     /// <summary>What <c>limit_conn</c> decided.</summary>
     public LimitStatus ConnectionLimit { get; set; }
 
+    /// <summary>What <c>quota</c> has counted.</summary>
+    public QuotaState Quota { get; set; }
+
+    /// <summary>Steps that happen once for each request, even if it is redirected inside the server.</summary>
+    public RequestSteps Steps { get; set; }
+
+    /// <summary>
+    /// Who sent the request, or empty. Set only after a password, key or token was checked, so that
+    /// limits and logs can rely on it.
+    /// </summary>
+    public ReadOnlyMemory<byte> User { get; set; }
+
+    /// <summary>What the check of a key or token found out, for variables.</summary>
+    public object? Credentials { get; set; }
+
+    /// <summary>Whether the server itself asks this, for example to find out if the client may go on.</summary>
+    public virtual bool IsSubRequest => false;
+
     /// <summary>What handlers may use besides the request itself.</summary>
     public HttpServices Services { get; protected set; } = null!;
 
@@ -210,7 +231,19 @@ public abstract class HttpExchange
 
     /// <summary>Reads part of the request body. Zero means the end.</summary>
     /// <exception cref="HttpFailure">The body is malformed, too large or did not arrive in time.</exception>
-    public abstract ValueTask<int> ReadBodyAsync(Memory<byte> buffer);
+    public ValueTask<int> ReadBodyAsync(Memory<byte> buffer) => BodyTap is { } tap ? TapAsync(tap, buffer) : ReadBodyCoreAsync(buffer);
+
+    protected abstract ValueTask<int> ReadBodyCoreAsync(Memory<byte> buffer);
+
+    /// <summary>Sees every part of the body that a handler reads.</summary>
+    public IBodyTap? BodyTap { get; set; }
+
+    private async ValueTask<int> TapAsync(IBodyTap tap, Memory<byte> buffer)
+    {
+        int count = await ReadBodyCoreAsync(buffer).ConfigureAwait(false);
+        tap.OnBody(this, buffer.Span[..count]);
+        return count;
+    }
 
     /// <summary>The number of header lines, for going through all of them with <see cref="GetRequestHeader"/>.</summary>
     public virtual int RequestHeaderCount => 0;
@@ -374,6 +407,30 @@ public abstract class HttpExchange
 
         writer.Append(_stored.AsSpan(_captures[index].Start, _captures[index].Length));
         return true;
+    }
+
+    /// <summary>Takes over who and where the client is, and the values of variables.</summary>
+    protected void ContinueFrom(HttpExchange parent)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        Client = parent.Client;
+        Peer = parent.Peer;
+        IsPeerTrusted = parent.IsPeerTrusted;
+        Preface = parent.Preface;
+        Local = parent.Local;
+        ConnectionId = parent.ConnectionId;
+        ConnectionRequests = parent.ConnectionRequests;
+        _requestId = parent.RequestId;
+        User = Store(parent.User.Span);
+        Credentials = parent.Credentials;
+        for (int i = 0; i < parent._variables.Length; i++)
+        {
+            (int start, int length) = parent._variables[i];
+            if (start != 0)
+            {
+                SetVariable(i, parent._stored.AsSpan(start - 1, length));
+            }
+        }
     }
 
     internal void ClearCaptures() => _captureCount = 0;
@@ -760,6 +817,11 @@ public abstract class HttpExchange
         NamedLocation = null;
         RateLimit = LimitStatus.None;
         ConnectionLimit = LimitStatus.None;
+        Quota = default;
+        Steps = default;
+        User = default;
+        Credentials = null;
+        BodyTap = null;
         InErrorPage = false;
         FailedOnce = false;
         StatusOverride = 0;
@@ -782,6 +844,8 @@ public abstract class HttpExchange
 
         _cleanups.Clear();
         ProxyState = null;
+        BodyTap = null;
+        Credentials = null;
         Encoder?.Dispose();
         Encoder = null;
     }

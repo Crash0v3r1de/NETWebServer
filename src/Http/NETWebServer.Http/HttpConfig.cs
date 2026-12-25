@@ -21,7 +21,7 @@ public sealed class LocationSettings
         IsInternal = core.IsInternal;
         ErrorPages = [.. core.ErrorPages];
         Nested = nested;
-        Handlers = handlers.ToArray();
+        Handlers = handlers.ToArray(core.SatisfyAny!.Value);
         HeadFilters = handlers.FiltersToArray();
         _attached = handlers.AttachedToArray();
         AccessLogs = accessLogs;
@@ -157,6 +157,18 @@ internal sealed class LocationTree
         path.StartsWith(start) || (IgnoreCase && path.Length >= start.Length && PathCase.EqualsIgnoreCase(path[..start.Length], start));
 }
 
+/// <summary>Counts users from any thread.</summary>
+internal sealed class UseCount
+{
+    private int _value;
+
+    public int Value => Volatile.Read(ref _value);
+
+    public void Enter() => Interlocked.Increment(ref _value);
+
+    public void Leave() => Interlocked.Decrement(ref _value);
+}
+
 /// <summary>One <c>server</c> block. Never changes after it is built.</summary>
 public sealed class ServerSettings
 {
@@ -164,7 +176,7 @@ public sealed class ServerSettings
     private readonly Dictionary<string, LocationSettings> _named;
 
     internal ServerSettings(
-        HttpCoreSettings core, LocationSettings root, LocationTree locations, Dictionary<string, LocationSettings> named, IPhaseHandler[] handlers, int variables, TlsServer? tls)
+        HttpCoreSettings core, LocationSettings root, LocationTree locations, Dictionary<string, LocationSettings> named, IPhaseHandler[] handlers, int variables, TlsServer? tls, UseCount usage)
     {
         Name = core.ServerNames.FirstOrDefault()?.Text ?? "";
         Root = root;
@@ -177,6 +189,7 @@ public sealed class ServerSettings
         MaxHeaders = core.MaxHeaders!.Value;
         Handlers = handlers;
         VariableCount = variables;
+        Usage = usage;
         Tls = tls;
         _locations = locations;
         _named = named;
@@ -192,6 +205,9 @@ public sealed class ServerSettings
     public IPhaseHandler[] Handlers { get; }
 
     public int VariableCount { get; }
+
+    /// <summary>Work for this configuration that goes on without a client.</summary>
+    internal UseCount Usage { get; }
 
     /// <summary>The certificate and rules for TLS, or null if the server uses none.</summary>
     public TlsServer? Tls { get; }
@@ -269,13 +285,15 @@ public sealed class HttpConfig : IDisposable
     private const int DefaultBacklog = 511;
 
     private readonly IDisposable[] _resources;
+    private readonly UseCount _usage;
 
     private readonly AddressRange[] _trustedProxies;
 
-    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient, AddressRange[] trustedProxies, IDisposable[] resources)
+    private HttpConfig(IReadOnlyList<HttpListenerSettings> listeners, int connectionsPerClient, AddressRange[] trustedProxies, IDisposable[] resources, UseCount usage)
     {
         _trustedProxies = trustedProxies;
         _resources = resources;
+        _usage = usage;
         Listeners = listeners;
         ConnectionsPerClient = connectionsPerClient;
     }
@@ -283,6 +301,9 @@ public sealed class HttpConfig : IDisposable
     public IReadOnlyList<HttpListenerSettings> Listeners { get; }
 
     public int ConnectionsPerClient { get; }
+
+    /// <summary>Whether something uses the configuration without a client, such as a mirrored request. It must not be disposed then.</summary>
+    public bool IsInUse => _usage.Value > 0;
 
     /// <summary>The certificates in use, for monitoring when they end.</summary>
     public IEnumerable<(string Subject, DateTime NotAfter)> Certificates =>
@@ -367,10 +388,11 @@ public sealed class HttpConfig : IDisposable
             return null;
         }
 
+        var usage = new UseCount();
         var servers = new List<BuiltServer>();
         try
         {
-            BuildServers(http, features, openLog, variables.Count, servers, errors);
+            BuildServers(http, features, openLog, variables.Count, usage, servers, errors);
         }
         catch
         {
@@ -385,7 +407,7 @@ public sealed class HttpConfig : IDisposable
             .. servers.Select(s => s.Settings.Tls).OfType<TlsServer>(),
         ];
         AddressRange[] trusted = [.. servers.SelectMany(s => s.RealIp.Trusted).Distinct()];
-        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, trusted, resources);
+        return new HttpConfig(listeners, http.Get<HttpCoreSettings>().ConnectionsPerClient!.Value, trusted, resources, usage);
     }
 
     private static void BuildServers(
@@ -393,6 +415,7 @@ public sealed class HttpConfig : IDisposable
         IReadOnlyList<IHttpFeature> features,
         Func<AccessLogSpec, AccessLog?> openLog,
         int variables,
+        UseCount usage,
         List<BuiltServer> servers,
         List<ConfigProblem> errors)
     {
@@ -425,7 +448,7 @@ public sealed class HttpConfig : IDisposable
             }
 
             TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value, errors) : null;
-            servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls), core, realIp));
+            servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls, usage), core, realIp));
         }
     }
 

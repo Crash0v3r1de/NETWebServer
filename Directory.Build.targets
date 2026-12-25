@@ -16,6 +16,7 @@
     <NwsLayer Include="NETWebServer.Protocols.Dns" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Cgi" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Preface" Layer="2" />
+    <NwsLayer Include="NETWebServer.Protocols.Jwt" Layer="2" />
     <NwsLayer Include="NETWebServer.Platform.Process" Layer="2" />
     <NwsLayer Include="NETWebServer.Net.Tls" Layer="3" />
     <NwsLayer Include="NETWebServer.Php.Contracts" Layer="3" />
@@ -29,6 +30,7 @@
     <NwsLayer Include="NETWebServer.Http.StaticFiles" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Compression" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Metrics" Layer="6" />
+    <NwsLayer Include="NETWebServer.Http.Gateway" Layer="6" />
     <NwsLayer Include="NETWebServer.Server" Layer="7" />
     <NwsLayer Include="NETWebServer.PhpHost" Layer="7" />
   </ItemGroup>

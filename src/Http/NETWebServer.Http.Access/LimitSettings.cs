@@ -14,6 +14,8 @@ internal sealed class ZoneUse(ZoneId id, ValueTemplate key, long rate, ConfigLoc
 
     public string Name => id.Name;
 
+    public ValueTemplate Key => key;
+
     public ZoneKind Kind => id.Kind;
 
     /// <summary>Requests per 1,000 seconds.</summary>
@@ -97,7 +99,7 @@ internal sealed class LimitZones : IConfigSettings
         {
             if (!_zones.TryGetValue(name, out ZoneUse? zone) || zone.Kind != kind)
             {
-                errors.Add(new ConfigProblem(location, $"there is no {(kind == ZoneKind.Rate ? "limit_req_zone" : "limit_conn_zone")} with the name \"{name}\""));
+                errors.Add(new ConfigProblem(location, $"there is no {kind switch { ZoneKind.Rate => "limit_req_zone", ZoneKind.Quota => "quota_zone", _ => "limit_conn_zone" }} with the name \"{name}\""));
             }
         }
     }
@@ -239,7 +241,7 @@ internal static class LimitDirectives
         }
     }
 
-    private static bool TryParse(string option, string name, out long value)
+    internal static bool TryParse(string option, string name, out long value)
     {
         value = 0;
         return option.StartsWith(name, StringComparison.Ordinal)
@@ -247,7 +249,7 @@ internal static class LimitDirectives
             && value <= 1_000_000_000;
     }
 
-    private static void AddZone(DirectiveContext context, ZoneKind kind, long rate)
+    internal static void AddZone(DirectiveContext context, ZoneKind kind, long rate, string prefix = "")
     {
         ValueTemplate? key = ValueTemplate.Compile(context, 0);
         string[] zone = context.Arg(1).Split(':');
@@ -264,7 +266,7 @@ internal static class LimitDirectives
         }
 
         if (key is not null
-            && !LimitZones.Of(context.Scope).TryAdd(new ZoneUse(new ZoneId(kind, zone[0][5..], bytes, context.Arg(0)), key, rate, context.Directive.Location)))
+            && !LimitZones.Of(context.Scope).TryAdd(new ZoneUse(new ZoneId(kind, zone[0][5..], bytes, prefix + context.Arg(0)), key, rate, context.Directive.Location)))
         {
             context.Error(1, $"zone \"{zone[0][5..]}\" is defined twice");
         }

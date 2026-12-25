@@ -17,6 +17,9 @@ public sealed record HttpServices(BufferPool Buffers, MemoryBudget Budget, Error
 
     public ServerMetrics Metrics { get; } = new();
 
+    /// <summary>For what the server asks itself.</summary>
+    internal RequestPipeline SubRequests { get; } = new(Log);
+
     /// <summary>Random bytes that nobody else knows, for proofs that are given to clients. They end with the process.</summary>
     public ReadOnlyMemory<byte> Secret { get; } = RandomNumberGenerator.GetBytes(32);
 
@@ -108,6 +111,14 @@ public interface IRequestCleanup
 {
     /// <summary>Runs once for each time it was added. It must not fail.</summary>
     void RequestEnded(HttpExchange exchange);
+}
+
+/// <summary>Looks at a request body while a handler reads it.</summary>
+public interface IBodyTap
+{
+    /// <param name="exchange">The request.</param>
+    /// <param name="data">The next part, or nothing at the end. It is valid only during the call.</param>
+    void OnBody(HttpExchange exchange, ReadOnlySpan<byte> data);
 }
 
 /// <summary>Changes a response's status or headers just before they are sent.</summary>

@@ -2,6 +2,7 @@ using NETWebServer.Configuration;
 using NETWebServer.Http;
 using NETWebServer.Http.Access;
 using NETWebServer.Http.Compression;
+using NETWebServer.Http.Gateway;
 using NETWebServer.Http.Metrics;
 using NETWebServer.Http.Rewrite;
 using NETWebServer.Http.StaticFiles;
@@ -16,6 +17,9 @@ internal static class Features
     [
         new RewriteFeature(),
         new AccessFeature(),
+
+        // After the limits, so that they also protect the slow checks.
+        new GatewayFeature(),
         new CompressionFeature(),
         new MetricsFeature(),
         new ProxyFeature(),

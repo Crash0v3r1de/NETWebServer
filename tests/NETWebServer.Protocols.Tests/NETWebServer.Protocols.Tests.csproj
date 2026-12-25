@@ -4,6 +4,7 @@
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Cgi/NETWebServer.Protocols.Cgi.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Jwt/NETWebServer.Protocols.Jwt.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
   </ItemGroup>
 </Project>
