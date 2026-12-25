@@ -47,11 +47,18 @@ public sealed class TlsSettings : IConfigSettings
     /// <param name="location">The line that needs TLS.</param>
     /// <param name="protocols">What clients may choose from in the handshake.</param>
     /// <param name="errors">Where errors go.</param>
-    internal TlsServer? Load(ConfigLocation location, IReadOnlyList<string> protocols, List<ConfigProblem> errors)
+    /// <param name="quicProtocol">What clients can use over QUIC, or null.</param>
+    internal TlsServer? Load(ConfigLocation location, IReadOnlyList<string> protocols, List<ConfigProblem> errors, string? quicProtocol = null)
     {
         if (_reject != true && (_certificate is null || _key is null))
         {
-            errors.Add(new ConfigProblem(location, $"\"listen\" with \"ssl\" needs \"{(_certificate is null ? "ssl_certificate" : "ssl_certificate_key")}\""));
+            errors.Add(new ConfigProblem(location, $"\"listen\" with \"{(quicProtocol is null ? "ssl" : "quic")}\" needs \"{(_certificate is null ? "ssl_certificate" : "ssl_certificate_key")}\""));
+            return null;
+        }
+
+        if (quicProtocol is not null && !_protocols!.Value.HasFlag(SslProtocols.Tls13))
+        {
+            errors.Add(new ConfigProblem(location, "\"listen\" with \"quic\" needs TLSv1.3 in \"ssl_protocols\""));
             return null;
         }
 
@@ -64,6 +71,7 @@ public sealed class TlsSettings : IConfigSettings
                 Protocols = _protocols!.Value,
                 AllowResume = _resume!.Value,
                 ApplicationProtocols = protocols,
+                QuicProtocol = quicProtocol,
                 RejectHandshake = _reject!.Value,
                 Verification = _verification!.Value,
                 ClientAuthorityFile = _authorities,

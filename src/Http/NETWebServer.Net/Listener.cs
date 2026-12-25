@@ -11,8 +11,18 @@ public interface IListenerEvents
     void AcceptFailed(Exception error);
 }
 
-/// <summary>Accepts connections on one address.</summary>
-public sealed class Listener : IDisposable
+/// <summary>An open address of the server.</summary>
+public interface IServerListener : IDisposable
+{
+    /// <summary>The address in use, with the port that was chosen for port 0.</summary>
+    IPEndPoint Address { get; }
+
+    /// <summary>Starts to accept connections. Disposing stops that, and leaves open connections alone.</summary>
+    void Start();
+}
+
+/// <summary>Accepts TCP connections on one address.</summary>
+public sealed class Listener : IServerListener
 {
     private const int SolSocket = 1;
     private const int SoReusePort = 15;

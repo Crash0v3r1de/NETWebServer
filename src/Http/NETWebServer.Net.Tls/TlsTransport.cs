@@ -1,9 +1,7 @@
-using System.Globalization;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using NETWebServer.Core;
 
 namespace NETWebServer.Net.Tls;
@@ -22,7 +20,7 @@ public sealed class TlsEndpoint(Func<string?, TlsServer?> select, HandshakeGate 
 }
 
 /// <summary>An encrypted connection from a client.</summary>
-public sealed class TlsTransport : SecureTransport
+public sealed class TlsTransport : SecureTransport, ITlsConnection
 {
     private readonly TlsEndpoint _endpoint;
 
@@ -102,29 +100,7 @@ public sealed class TlsTransport : SecureTransport
     internal static bool CheckClient(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
         TlsTransport transport = ((ClientStream)sender).Owner;
-        if (certificate is null)
-        {
-            return true;
-        }
-
-        if (transport.Server.Verification == ClientVerification.OptionalNoCa)
-        {
-            transport.ClientProblem = "not checked";
-        }
-        else if (errors != SslPolicyErrors.None || chain is null)
-        {
-            string details = string.Join(", ", chain?.ChainStatus.Select(s => s.Status.ToString()).Distinct() ?? []);
-            transport.ClientProblem = details.Length > 0 ? details : errors.ToString();
-        }
-        else if (chain.ChainElements.Count - 1 > transport.Server.VerificationDepth)
-        {
-            transport.ClientProblem = "the certificate chain is too long";
-        }
-        else
-        {
-            transport.ClientProblem = null;
-        }
-
+        transport.ClientProblem = certificate is null ? null : transport.Server.FindProblem(chain, errors);
         return true;
     }
 
@@ -142,7 +118,7 @@ public sealed class TlsTransport : SecureTransport
         SslStream stream, SslClientHelloInfo hello, object? state, CancellationToken cancellation)
     {
         var transport = (TlsTransport)state!;
-        transport.ServerName = NameOf(hello.ServerName);
+        transport.ServerName = TlsServer.NameOf(hello.ServerName);
         TlsServer? server = transport._endpoint.Select(transport.ServerName);
         if (server?.Options is null)
         {
@@ -151,24 +127,6 @@ public sealed class TlsTransport : SecureTransport
 
         transport.Server = server;
         return new ValueTask<SslServerAuthenticationOptions>(server.Options);
-    }
-
-    /// <summary>SslStream decodes international names. The Host header and the configuration use the encoded form.</summary>
-    private static string? NameOf(string? name)
-    {
-        if (string.IsNullOrEmpty(name))
-        {
-            return null;
-        }
-
-        try
-        {
-            return (Ascii.IsValid(name) ? name : new IdnMapping().GetAscii(name)).ToLowerInvariant();
-        }
-        catch (ArgumentException)
-        {
-            return null;
-        }
     }
 
     /// <summary>Lets the certificate check find its connection.</summary>

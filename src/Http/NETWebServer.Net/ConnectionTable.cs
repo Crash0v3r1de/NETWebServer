@@ -71,6 +71,13 @@ public sealed class ConnectionTable
         return refusal;
     }
 
+    /// <summary>Whether a client would be refused now. For protocols that ask before they know if the address is real.</summary>
+    public Refusal Check(ClientAddress client) =>
+        _budget.Pressure == MemoryPressure.Critical ? Refusal.Memory
+        : Count >= _maxTotal ? Refusal.TotalLimit
+        : ShardOf(client.LimitKey).IsFull(client.LimitKey, _maxPerClient) && _isExempt?.Invoke(client) != true ? Refusal.ClientLimit
+        : Refusal.None;
+
     private Refusal Reserve(ClientAddress client)
     {
         if (_budget.Pressure == MemoryPressure.Critical || !_budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
@@ -239,6 +246,14 @@ public sealed class ConnectionTable
 
                 count++;
                 return true;
+            }
+        }
+
+        public bool IsFull(UInt128 key, int max)
+        {
+            lock (_lock)
+            {
+                return _perClient.GetValueOrDefault(key) >= max;
             }
         }
 

@@ -468,7 +468,7 @@ internal sealed partial class Http2Session
         exchange.Server = Server;
         exchange.StreamId = streamId;
         exchange.RemoteEnded = ends;
-        Http2RequestHead head = exchange.Head;
+        StreamRequestHead head = exchange.Head;
         head.Begin(_endpoint.Buffers, Server.MaxHeadBytes);
         bool decoded = _decoder.TryDecode(block, ref head);
         head.Finish();
@@ -494,7 +494,7 @@ internal sealed partial class Http2Session
         }
 
         exchange.RejectStatus = head.Problem switch { HeadProblem.TooLarge => 431, HeadProblem.NoMemory => 503, _ => 0 };
-        exchange.HeadDone();
+        exchange.HeadDone(!ends);
         if (head.TryGet("priority"u8, out ReadOnlySpan<byte> priority))
         {
             ReadPriority(exchange, priority);
@@ -764,7 +764,7 @@ internal sealed partial class Http2Session
             {
                 if (exchange.IsGone)
                 {
-                    throw ClientGone();
+                    throw StreamExchange.ClientGone();
                 }
 
                 if (exchange.Input.Length > 0)

@@ -9,6 +9,7 @@ using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Dns;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Protocols.Http2;
+using NETWebServer.Protocols.Http3;
 using NETWebServer.Protocols.Jwt;
 using NETWebServer.Protocols.Preface;
 
@@ -39,6 +40,7 @@ internal static class Targets
         ["cache-headers"] = CacheHeaders,
         ["config"] = Config,
         ["hpack"] = Hpack,
+        ["http3"] = Http3,
         ["jwt"] = Jwt,
     };
 
@@ -320,6 +322,62 @@ internal static class Targets
             Require(!writer.Truncated && second.TryDecode(writer.Written, ref again), "our own block cannot be read");
             Require(again.All.SequenceEqual(headers.All.Select(h => (h.Name.ToLowerInvariant(), h.Value))), "a header has changed");
             input = input[(1 + length)..];
+        }
+    }
+
+    /// <summary>The first byte says what the rest is: a header block (H), settings (S), frames (F) or what a client says about tables (T).</summary>
+    private static void Http3(byte[] input, Random random)
+    {
+        if (input.Length == 0)
+        {
+            return;
+        }
+
+        ReadOnlySpan<byte> rest = input.AsSpan(1);
+        Span<byte> written = stackalloc byte[Http3FrameHeader.MaxSize];
+        switch (input[0])
+        {
+            case (byte)'H':
+                var headers = new HeaderList();
+                if (QpackDecoder.TryDecode(rest, ref headers))
+                {
+                    var writer = new ByteWriter(new byte[headers.Bytes * 2 + headers.All.Count * 16 + 2]);
+                    QpackEncoder.Begin(ref writer);
+                    foreach ((string name, string value) in headers.All)
+                    {
+                        QpackEncoder.Write(ref writer, Encoding.Latin1.GetBytes(name), Encoding.Latin1.GetBytes(value), isSecret: random.Next(2) == 0);
+                    }
+
+                    var again = new HeaderList();
+                    Require(!writer.Truncated && QpackDecoder.TryDecode(writer.Written, ref again), "our own block cannot be read");
+                    Require(again.All.SequenceEqual(headers.All.Select(h => (h.Name.ToLowerInvariant(), h.Value))), "a header has changed");
+                }
+
+                break;
+
+            case (byte)'S':
+                _ = Http3Settings.IsValid(rest);
+                break;
+
+            case (byte)'F':
+                while (Http3FrameHeader.Read(rest, out Http3FrameHeader frame) is > 0 and int size)
+                {
+                    Require(frame.Length >= 0 && size <= Http3FrameHeader.MaxSize, "a frame has an impossible size");
+                    Require(size == 1 || Http3FrameHeader.Read(rest[..(size - 1)], out _) == 0, "a part of a frame header was read as a whole one");
+                    int length = frame.Write(written);
+                    Require(Http3FrameHeader.Read(written[..length], out Http3FrameHeader same) == length && same == frame, "a frame header has changed");
+                    rest = rest[size..];
+                }
+
+                break;
+
+            case (byte)'T':
+                // The same answer at once and in pieces.
+                var whole = new QpackStreams();
+                var pieces = new QpackStreams();
+                int cut = random.Next(rest.Length + 1);
+                Require(whole.IsValidForDecoder(rest) == (pieces.IsValidForDecoder(rest[..cut]) && pieces.IsValidForDecoder(rest[cut..])), "a part gives another result");
+                break;
         }
     }
 

@@ -97,7 +97,7 @@ public abstract class HttpExchange
     public virtual bool IsSecure => Tls is not null;
 
     /// <summary>Facts about the TLS connection, or null without TLS.</summary>
-    public TlsTransport? Tls { get; protected set; }
+    public ITlsConnection? Tls { get; protected set; }
 
     /// <summary>The body length, or -1 when it is not known in advance or there is no body.</summary>
     public abstract long RequestContentLength { get; }

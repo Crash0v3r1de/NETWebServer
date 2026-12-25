@@ -20,7 +20,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     private readonly LogChannel _errors;
     private readonly TestFeature _feature = new();
 
-    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false, string listenOptions = "")
+    public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false, string listenOptions = "", bool quic = false)
     {
         _accessLog = new MemoryLog(keepAccessLog);
         string path = Path.Combine(_directory, "test.conf");
@@ -30,7 +30,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 access_log access.log test;
                 keepalive_timeout 5s;
                 {{httpSettings}}
-                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{System.Text.RegularExpressions.Regex.Replace(serverSettings, @"\bDIR\b", _directory.Replace('\\', '/'))}} location = /hello { return 200 "Hello, World!"; } }
+                server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{(quic ? "listen 127.0.0.1:0 quic;" : "")}} {{System.Text.RegularExpressions.Regex.Replace(serverSettings, @"\bDIR\b", _directory.Replace('\\', '/'))}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
         IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [_feature]];
@@ -53,6 +53,13 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
             Listener = new Listener(config.Listeners[0].Address, 100, Connections, Endpoint.Create, this);
             Listener.Start();
         }
+
+        if (quic)
+        {
+            QuicEndpoint = new Http1Endpoint(config.Listeners.First(l => l.IsQuic), new RequestPipeline(log), Services, _timers, "1.0");
+            QuicListener = QuicEndpoint.ListenForHttp3(Connections, this);
+            QuicListener.Start();
+        }
     }
 
     /// <summary>A directory that is deleted at the end. Settings can name it as DIR.</summary>
@@ -69,6 +76,13 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     public Http1Endpoint Endpoint { get; }
 
     public Listener? Listener { get; }
+
+    public Http1Endpoint? QuicEndpoint { get; }
+
+    public IServerListener? QuicListener { get; }
+
+    /// <summary>The settings of the listener for HTTP/3.</summary>
+    public HttpListenerSettings QuicSettings => _config.Listeners.First(l => l.IsQuic);
 
     /// <summary>How often the handler for "/slow" has started.</summary>
     public int SlowRequests => _feature.SlowRequests;
@@ -106,6 +120,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     public async ValueTask DisposeAsync()
     {
         Listener?.Dispose();
+        QuicListener?.Dispose();
         await Connections.CloseAllAsync(TimeSpan.FromSeconds(5));
         _timers.Dispose();
         _logs.Dispose();

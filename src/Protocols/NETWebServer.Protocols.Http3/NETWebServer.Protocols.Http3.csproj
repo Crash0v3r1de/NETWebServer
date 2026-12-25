@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
+  </ItemGroup>
+</Project>

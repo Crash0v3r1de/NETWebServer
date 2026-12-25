@@ -284,12 +284,12 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             stream?.Activate(_services);
             addresses =
             [
-                .. (http?.Listeners ?? []).Select(l => new Address(l.Address, l.Backlog, l)),
-                .. (stream?.Listeners ?? []).Select(l => new Address(l.Address, l.Backlog, l)),
+                .. (http?.Listeners ?? []).Select(l => new Address(l.Address, l.IsQuic, l.Backlog, l)),
+                .. (stream?.Listeners ?? []).Select(l => new Address(l.Address, IsQuic: false, l.Backlog, l)),
             ];
-            foreach (Address address in addresses.Where(a => !_fronts.Exists(f => f.Configured.Equals(a.EndPoint))))
+            foreach (Address address in addresses.Where(a => !_fronts.Exists(f => f.IsFor(a))))
             {
-                added.Add(new Front(this, address));
+                added.Add(new Front(this, address, _fronts.Concat(added).Any(f => f.IsQuicOn(address.EndPoint.Port))));
             }
 
             if (config.ControlSocket.Length > 0 && config.ControlSocket != _control?.Path)
@@ -381,19 +381,19 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     {
         foreach (Front front in _fronts.ToList())
         {
-            if (addresses.Find(a => a.EndPoint.Equals(front.Configured)) is not { } address)
+            if (addresses.Find(front.IsFor) is not { } address)
             {
                 front.Listener.Dispose();
                 front.Close();
                 _fronts.Remove(front);
-                _log.Write(LogLevel.Notice, LogEvent.ListeningEnded, $"no longer listening on {front.Listener.Address}");
+                _log.Write(LogLevel.Notice, LogEvent.ListeningEnded, $"no longer listening on {front}");
                 continue;
             }
 
             front.Update(address.Settings);
             if (address.Backlog != front.Backlog)
             {
-                _log.Write(LogLevel.Warning, LogEvent.ConfigurationWarning, $"the new \"backlog\" of {front.Configured} takes effect after a restart");
+                _log.Write(LogLevel.Warning, LogEvent.ConfigurationWarning, $"the new \"backlog\" of {front} takes effect after a restart");
             }
         }
 
@@ -402,7 +402,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         {
             front.Listener.Start();
             _fronts.Add(front);
-            _log.Write(LogLevel.Notice, LogEvent.Listening, $"listening on {front.Listener.Address}");
+            _log.Write(LogLevel.Notice, LogEvent.Listening, $"listening on {front}");
         }
     }
 
@@ -562,39 +562,52 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
 
     /// <summary>An address in a configuration.</summary>
     /// <param name="EndPoint">As written in the configuration. The port may be 0.</param>
+    /// <param name="IsQuic">Whether it is for HTTP/3 and not for TCP. Both can use the same number.</param>
     /// <param name="Backlog">The length of the queue.</param>
     /// <param name="Settings">For HTTP or for a TCP proxy.</param>
-    private sealed record Address(IPEndPoint EndPoint, int Backlog, object Settings);
+    private sealed record Address(IPEndPoint EndPoint, bool IsQuic, int Backlog, object Settings);
 
     /// <summary>One address that the server listens on. A reload can change what it is for.</summary>
     private sealed class Front
     {
         private readonly ServerHost _host;
+        private readonly IPEndPoint _configured;
+        private readonly bool _isQuic;
         private volatile object _endpoint;
 
+        /// <param name="host">The server.</param>
+        /// <param name="address">Where to listen.</param>
+        /// <param name="isPortOurs">Whether another front uses the port for QUIC.</param>
         /// <exception cref="IOException">The address cannot be used.</exception>
-        public Front(ServerHost host, Address address)
+        public Front(ServerHost host, Address address, bool isPortOurs)
         {
             _host = host;
             _endpoint = Create(address.Settings);
-            Configured = address.EndPoint;
+            _configured = address.EndPoint;
+            _isQuic = address.IsQuic;
             Backlog = address.Backlog;
             try
             {
-                Listener = new Listener(address.EndPoint, address.Backlog, host._connections, Accept, host);
+                Listener = address.IsQuic
+                    ? ((Http1Endpoint)_endpoint).ListenForHttp3(host._connections, host, isPortOurs)
+                    : new Listener(address.EndPoint, address.Backlog, host._connections, Accept, host);
             }
             catch (SocketException e)
             {
-                throw new IOException($"cannot listen on {address.EndPoint}: {e.Message}", e);
+                throw new IOException($"cannot listen on {address.EndPoint}{(address.IsQuic ? " for HTTP/3" : "")}: {e.Message}", e);
             }
         }
-
-        public IPEndPoint Configured { get; }
 
         /// <summary>The length of the queue that it was opened with.</summary>
         public int Backlog { get; }
 
-        public Listener Listener { get; }
+        public IServerListener Listener { get; }
+
+        public bool IsFor(Address address) => address.IsQuic == _isQuic && address.EndPoint.Equals(_configured);
+
+        public bool IsQuicOn(int port) => _isQuic && _configured.Port == port;
+
+        public override string ToString() => _isQuic ? $"{Listener.Address} for HTTP/3" : Listener.Address.ToString();
 
         public void Update(object settings)
         {

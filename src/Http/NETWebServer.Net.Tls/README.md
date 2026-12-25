@@ -1,6 +1,6 @@
 # NETWebServer.Net.Tls
 
-TLS on top of a `Transport`, using `SslStream`: Schannel on Windows and OpenSSL on Linux. No cryptography is written here.
+TLS on top of a `Transport`, using `SslStream`: Schannel on Windows and OpenSSL on Linux. `QuicServer` accepts QUIC connections, using `System.Net.Quic` and MsQuic. No cryptography is written here.
 
 - **Input trusted:** none. A failed handshake costs one connection and one log line.
 - **Limits enforced:** the number of handshakes at the same time. When it is reached, the oldest unfinished one is ended, so clients that never finish cannot keep others out. TLS memory is charged to the memory budget.
@@ -9,4 +9,5 @@ TLS on top of a `Transport`, using `SslStream`: Schannel on Windows and OpenSSL 
 - **Nothing is downloaded** to check a certificate, because a client could choose the address.
 - **Private keys** that every account can read are refused. On Windows, Schannel needs a key in a key store, so .NET keeps an encrypted copy in the profile of the service account until the certificate is unloaded.
 - **Intermediate certificates on Windows** are copied by .NET to the "Intermediate Certification Authorities" store of the service account, because Schannel sends only what it finds there. They stay there after the server stops. Root certificates in the file are left out.
+- **QUIC** asks for the same certificates and the same rules as TCP. A client is counted against its limits before the certificate is used. On Linux several programs could share a UDP port without noticing, so it is checked to be free first.
 - **Must not:** know about HTTP.

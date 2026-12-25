@@ -10,7 +10,7 @@ internal enum HeadProblem
 {
     None,
 
-    /// <summary>It breaks the rules of HTTP/2. The stream is reset.</summary>
+    /// <summary>It breaks the rules of HTTP/2 or HTTP/3. The stream is reset.</summary>
     Malformed,
 
     /// <summary>It is well formed, but has too many or too large headers. The answer is 431.</summary>
@@ -21,10 +21,10 @@ internal enum HeadProblem
 }
 
 /// <summary>
-/// The headers of one request, copied out of the header block. The same rules apply as for
+/// The headers of one HTTP/2 or HTTP/3 request, copied out of the header block. The same rules apply as for
 /// HTTP/1.1, because the request may be passed on in that form.
 /// </summary>
-internal sealed class Http2RequestHead(int maxHeaders) : IHeaderSink
+internal sealed class StreamRequestHead(int maxHeaders) : IHeaderSink
 {
     private readonly HeaderField[] _fields = new HeaderField[maxHeaders + 1];
     private BufferPool _buffers = null!;
@@ -63,7 +63,7 @@ internal sealed class Http2RequestHead(int maxHeaders) : IHeaderSink
 
     public bool ExpectsContinue { get; private set; }
 
-    /// <summary>The size of the headers before compression, as RFC 9113 counts it but without the 32 bytes for each.</summary>
+    /// <summary>The size of the headers before compression, as RFC 9113 and RFC 9114 count it but without the 32 bytes for each.</summary>
     public int Size => _size;
 
     public void Begin(BufferPool buffers, int maxBytes)
@@ -439,7 +439,7 @@ internal struct TrailerCheck : IHeaderSink
         IsMalformed |= name[0] == ':' || !HeaderRules.IsValid(name, value) || HeaderRules.IsForbidden(name, value);
 }
 
-/// <summary>Rules of RFC 9113, section 8.2, for headers in either direction.</summary>
+/// <summary>Rules of RFC 9113, section 8.2, and RFC 9114, section 4.2, for headers in either direction.</summary>
 internal static class HeaderRules
 {
     public static bool IsValid(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value) =>

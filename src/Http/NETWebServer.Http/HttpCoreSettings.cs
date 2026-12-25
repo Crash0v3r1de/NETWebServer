@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using NETWebServer.Configuration;
 using NETWebServer.Logging;
+using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Http;
@@ -24,7 +25,7 @@ public enum ServerTokens
 public sealed record AccessLogSpec(string Path, LogFormat Format, LogOverflow Overflow, ValueTemplate? Condition = null);
 
 /// <summary>One <c>listen</c> directive.</summary>
-public sealed record ListenSpec(IPEndPoint Address, bool IsDefault, bool Ssl, int? Backlog, ConfigLocation Location, bool ProxyProtocol = false);
+public sealed record ListenSpec(IPEndPoint Address, bool IsDefault, bool Ssl, int? Backlog, ConfigLocation Location, bool ProxyProtocol = false, bool Quic = false);
 
 /// <summary>Settings of the core HTTP directives.</summary>
 public sealed class HttpCoreSettings : IConfigSettings
@@ -52,6 +53,9 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("client_max_body_size", All, 1, 1, c => Of(c).MaxBodyBytes = c.Size(0)),
         new("http2", HttpAndServer, 1, 1, c => Of(c).Http2 = c.Flag(0)),
         new("http2_max_concurrent_streams", HttpAndServer, 1, 1, c => Of(c).Http2MaxStreams = (int)c.Number(0, 1, 1000)),
+        new("http3", HttpAndServer, 1, 1, c => Of(c).Http3 = c.Flag(0)),
+        new("http3_max_concurrent_streams", HttpAndServer, 1, 1, c => Of(c).Http3MaxStreams = (int)c.Number(0, 1, 1000)),
+        new("http3_advertise", HttpAndServer, 1, 1, c => Of(c).Http3Advertise = c.Flag(0)),
         new("large_client_header_buffers", HttpAndServer, 2, 2, SetHeaderBuffers),
         new("max_headers", HttpAndServer, 1, 1, c => Of(c).MaxHeaders = (int)c.Number(0, 1, 1000)),
         new("server_tokens", All, 1, 1, SetServerTokens),
@@ -102,6 +106,13 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     public int? Http2MaxStreams { get; private set; }
 
+    public bool? Http3 { get; private set; }
+
+    public int? Http3MaxStreams { get; private set; }
+
+    /// <summary>Whether responses over TCP tell clients that they can use HTTP/3.</summary>
+    public bool? Http3Advertise { get; private set; }
+
     /// <summary>Zero means no limit, as in nginx.</summary>
     public long? MaxBodyBytes { get; private set; }
 
@@ -127,6 +138,9 @@ public sealed class HttpCoreSettings : IConfigSettings
         SatisfyAny ??= from?.SatisfyAny ?? false;
         Http2 ??= from?.Http2 ?? false;
         Http2MaxStreams ??= from?.Http2MaxStreams ?? 128;
+        Http3 ??= from?.Http3 ?? true;
+        Http3MaxStreams ??= from?.Http3MaxStreams ?? 128;
+        Http3Advertise ??= from?.Http3Advertise ?? true;
         MaxBodyBytes ??= from?.MaxBodyBytes ?? 1024 * 1024;
         MaxHeadBytes ??= from?.MaxHeadBytes ?? Http1RequestParser.MaxHeadBytes;
         MaxHeaders ??= from?.MaxHeaders ?? 100;
@@ -217,14 +231,14 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     private static void SetListen(DirectiveContext c)
     {
-        if (ReadListen(c) is { } listen)
+        if (ReadListen(c, allowQuic: true) is { } listen)
         {
             Of(c).Listens.Add(listen);
         }
     }
 
     /// <summary>Reads a <c>listen</c> line. Returns null after an error.</summary>
-    internal static ListenSpec? ReadListen(DirectiveContext c)
+    internal static ListenSpec? ReadListen(DirectiveContext c, bool allowQuic = false)
     {
         if (!TryParseAddress(c.Arg(0), out IPEndPoint? address))
         {
@@ -235,6 +249,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         bool isDefault = false;
         bool ssl = false;
         bool proxyProtocol = false;
+        bool quic = false;
         int? backlog = null;
         for (int i = 1; i < c.ArgCount; i++)
         {
@@ -251,6 +266,14 @@ public sealed class HttpCoreSettings : IConfigSettings
             {
                 proxyProtocol = true;
             }
+            else if (option is "reuseport")
+            {
+                c.Warn("\"reuseport\" is not needed; the server spreads connections over several sockets by itself");
+            }
+            else if (option is "quic" && allowQuic)
+            {
+                quic = true;
+            }
             else if (option.StartsWith("backlog=", StringComparison.Ordinal)
                 && ConfigValue.TryParseDigits(option.AsSpan(8), out long value) && value is > 0 and <= 1_000_000)
             {
@@ -258,12 +281,26 @@ public sealed class HttpCoreSettings : IConfigSettings
             }
             else
             {
-                c.Error(i, option is "http2" ? "HTTP/2 is turned on with \"http2 on;\" in the server block" : option is "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
+                c.Error(i, option is "http2" ? "HTTP/2 is turned on with \"http2 on;\" in the server block" : $"invalid \"listen\" parameter \"{option}\"");
                 return null;
             }
         }
 
-        return new ListenSpec(address!, isDefault, ssl, backlog, c.Directive.Location, proxyProtocol);
+        if (quic && (ssl || proxyProtocol))
+        {
+            c.Error($"\"quic\" cannot be combined with \"{(ssl ? "ssl" : "proxy_protocol")}\"; QUIC always uses TLS, and clients must connect directly");
+            return null;
+        }
+
+        if (quic && !QuicServer.IsSupported)
+        {
+            c.Error(OperatingSystem.IsWindows()
+                ? "HTTP/3 needs Windows 11 or Windows Server 2022, or later"
+                : "HTTP/3 needs the library libmsquic, which is not installed; see docs/http3.md");
+            return null;
+        }
+
+        return new ListenSpec(address!, isDefault, ssl, backlog, c.Directive.Location, proxyProtocol, quic);
     }
 
     internal static bool TryParseAddress(string text, out IPEndPoint? address)

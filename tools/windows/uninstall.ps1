@@ -38,12 +38,15 @@ if (Get-Service -Name $service -ErrorAction SilentlyContinue) {
     }
 }
 
-Get-NetFirewallRule -Name 'NETWebServer-TCP-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -Confirm:$false
+Get-NetFirewallRule -Name 'NETWebServer-TCP-*', 'NETWebServer-UDP-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -Confirm:$false
 
 # Only what the installer put there, in case the directory was chosen badly.
 $program = Join-Path $ProgramDirectory 'netwebserver.exe'
 if (Test-Path -LiteralPath $program) {
     Remove-Item -LiteralPath $program
+    foreach ($name in 'msquic.dll', 'netwebserver-php-host.exe') {
+        Remove-Item -LiteralPath (Join-Path $ProgramDirectory $name) -ErrorAction SilentlyContinue
+    }
     if (-not (Get-ChildItem -LiteralPath $ProgramDirectory -Force)) {
         Remove-Item -LiteralPath $ProgramDirectory -Confirm:$false
     }

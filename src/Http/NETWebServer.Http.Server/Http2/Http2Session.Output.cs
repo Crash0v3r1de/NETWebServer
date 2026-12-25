@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
-using NETWebServer.Protocols.Http1;
 using NETWebServer.Protocols.Http2;
 
 namespace NETWebServer.Http.Server;
@@ -400,39 +399,7 @@ internal sealed partial class Http2Session
             writer.Append(0x20);
         }
 
-        HpackEncoder.WriteStatus(ref writer, exchange.Status);
-        LocationSettings location = exchange.Location ?? exchange.Server.Root;
-        if (location.ServerTokens != ServerTokens.None)
-        {
-            ReadOnlySpan<byte> line = location.ServerTokens == ServerTokens.On ? _endpoint.ServerHeader : "Server: NETWebServer\r\n"u8;
-            HpackEncoder.Write(ref writer, "server"u8, line[8..^2]);
-        }
-
-        if (exchange.Date is { } made)
-        {
-            Span<byte> date = stackalloc byte[HttpDate.Length];
-            HttpDate.Write(date, made);
-            HpackEncoder.Write(ref writer, "date"u8, date);
-        }
-        else
-        {
-            HpackEncoder.Write(ref writer, "date"u8, _endpoint.Date.Bytes[6..^2]);
-        }
-
-        if (!exchange.ContentType.IsEmpty)
-        {
-            HpackEncoder.Write(ref writer, "content-type"u8, exchange.ContentType.Span);
-        }
-
-        if (exchange.ContentLength is { } length && exchange.Status is not (204 or 304))
-        {
-            Span<byte> digits = stackalloc byte[20];
-            var number = new ByteWriter(digits);
-            number.Append(length);
-            HpackEncoder.Write(ref writer, "content-length"u8, number.Written);
-        }
-
-        WriteLines(ref writer, exchange.ResponseHeaders);
+        ResponseFields.WriteHead<HpackFields>(ref writer, exchange, _endpoint);
         if (writer.Truncated)
         {
             return 0;
@@ -460,27 +427,10 @@ internal sealed partial class Http2Session
             writer.Append(0x20);
         }
 
-        WriteLines(ref writer, exchange.Trailers.Span);
+        ResponseFields.WriteLines<HpackFields>(ref writer, exchange.Trailers.Span);
         int written = writer.Truncated ? 0 : WriteBlock(output, writer.Length, exchange.StreamId, ends: true);
         _clearTable &= written == 0;
         return written;
-    }
-
-    private static void WriteLines(ref ByteWriter writer, ReadOnlySpan<byte> rest)
-    {
-        while (!rest.IsEmpty)
-        {
-            int end = rest.IndexOf("\r\n"u8);
-            int colon = rest.IndexOf((byte)':');
-            ReadOnlySpan<byte> name = rest[..colon];
-            ReadOnlySpan<byte> value = HttpSyntax.TrimWhitespace(rest[(colon + 1)..end]);
-            if (!HeaderRules.IsForbidden(name, value))
-            {
-                HpackEncoder.Write(ref writer, name, value, isSecret: System.Text.Ascii.EqualsIgnoreCase(name, "set-cookie"u8));
-            }
-
-            rest = rest[(end + 2)..];
-        }
     }
 
     /// <summary>Puts frame headers around a header block that starts after the room for the first one. Returns zero if there is no room.</summary>

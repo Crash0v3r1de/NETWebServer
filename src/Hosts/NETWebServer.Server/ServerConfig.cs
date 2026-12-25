@@ -85,7 +85,7 @@ internal sealed class ServerConfig
             errors);
         foreach (IPEndPoint address in (stream?.Listeners ?? []).Select(l => l.Address))
         {
-            if ((http?.Listeners ?? []).Any(l => Overlap(l.Address, address)) || stream!.Listeners.Any(l => !l.Address.Equals(address) && IsAny(l.Address) && Overlap(l.Address, address)))
+            if ((http?.Listeners ?? []).Any(l => !l.IsQuic && Overlap(l.Address, address)) || stream!.Listeners.Any(l => !l.Address.Equals(address) && IsAny(l.Address) && Overlap(l.Address, address)))
             {
                 errors.Add(new ConfigProblem(result.Root.Children.First(s => s.Context == "stream").Directive!.Location, $"{address} in the \"stream\" block is already covered by another \"listen\""));
             }

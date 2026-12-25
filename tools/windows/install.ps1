@@ -22,6 +22,9 @@ Where configuration, logs and web pages go.
 .PARAMETER FirewallPorts
 TCP ports to open in the Windows firewall, for example 80,443. None by default.
 
+.PARAMETER FirewallUdpPorts
+UDP ports to open in the Windows firewall, for HTTP/3. None by default.
+
 .PARAMETER Start
 Start the service now.
 
@@ -34,6 +37,7 @@ param(
     [string]$ProgramDirectory = (Join-Path $env:ProgramFiles 'NETWebServer'),
     [string]$DataDirectory = (Join-Path $env:ProgramData 'NETWebServer'),
     [string[]]$FirewallPorts = @(),
+    [string[]]$FirewallUdpPorts = @(),
     [switch]$Start
 )
 
@@ -43,13 +47,17 @@ $service = 'NETWebServer'
 $account = "NT SERVICE\$service"
 
 # Text, because Windows PowerShell started with -File would read 80,443 as the number 80443.
-$ports = @($FirewallPorts -split ',' | Where-Object { $_ } | ForEach-Object {
-    $number = 0
-    if (-not [int]::TryParse($_.Trim(), 'None', [cultureinfo]::InvariantCulture, [ref]$number) -or $number -lt 1 -or $number -gt 65535) {
-        throw "Invalid port: $_"
+function Read-Port([string[]]$List) {
+    $List -split ',' | Where-Object { $_ } | ForEach-Object {
+        $number = 0
+        if (-not [int]::TryParse($_.Trim(), 'None', [cultureinfo]::InvariantCulture, [ref]$number) -or $number -lt 1 -or $number -gt 65535) {
+            throw "Invalid port: $_"
+        }
+        $number
     }
-    $number
-})
+}
+
+$ports = @{ TCP = @(Read-Port $FirewallPorts); UDP = @(Read-Port $FirewallUdpPorts) }
 
 function Invoke-Tool([string]$Description, [string]$File, [string[]]$Arguments) {
     if ($PSCmdlet.ShouldProcess($Description, "$File $($Arguments -join ' ')")) {
@@ -79,6 +87,9 @@ if (-not $Program) {
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
     $root = Split-Path (Split-Path $PSScriptRoot)
     $Program = Join-Path $root "artifacts\windows\publish\NETWebServer.Server\release_win-$arch\netwebserver.exe"
+    # The archive that tools\build\package.ps1 makes has the programs next to this script.
+    $packed = Join-Path $PSScriptRoot 'bin\netwebserver.exe'
+    if (Test-Path -LiteralPath $packed -PathType Leaf) { $Program = $packed }
 }
 if (-not (Test-Path -LiteralPath $Program -PathType Leaf)) {
     throw "The program was not found at $Program. Run tools\build\publish.ps1 first, or use -Program."
@@ -110,6 +121,11 @@ Write-Host "== Program in $ProgramDirectory"
 $target = Join-Path $ProgramDirectory 'netwebserver.exe'
 New-Item -ItemType Directory -Force -Path $ProgramDirectory | Out-Null
 Copy-Item -LiteralPath $Program -Destination $target -Force
+# For HTTP/3.
+$quic = Join-Path (Split-Path -Parent $Program) 'msquic.dll'
+if (Test-Path -LiteralPath $quic -PathType Leaf) {
+    Copy-Item -LiteralPath $quic -Destination $ProgramDirectory -Force
+}
 
 Write-Host '== Service'
 # The quotation marks are needed: with a space in the path, Windows would otherwise look for other programs first.
@@ -156,11 +172,13 @@ else {
     }
 }
 
-foreach ($port in $ports) {
-    $rule = "NETWebServer-TCP-$port"
-    if (-not (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) {
-        New-NetFirewallRule -Name $rule -DisplayName "NETWebServer (TCP $port)" -Direction Inbound -Action Allow `
-            -Protocol TCP -LocalPort $port -Program $target | Out-Null
+foreach ($protocol in 'TCP', 'UDP') {
+    foreach ($port in $ports[$protocol]) {
+        $rule = "NETWebServer-$protocol-$port"
+        if (-not (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -Name $rule -DisplayName "NETWebServer ($protocol $port)" -Direction Inbound -Action Allow `
+                -Protocol $protocol -LocalPort $port -Program $target | Out-Null
+        }
     }
 }
 

@@ -2,6 +2,7 @@ using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
+using NETWebServer.Protocols.Http3;
 
 namespace NETWebServer.Http.Server;
 
@@ -45,6 +46,32 @@ public sealed class Http1Endpoint
 
     public Connection Create(Transport transport) => new Http1Connection(this, transport);
 
+    /// <summary>Opens the address for HTTP/3.</summary>
+    /// <param name="connections">Limits and tracks connections.</param>
+    /// <param name="events">Told about refused connections and errors.</param>
+    /// <param name="isPortOurs">Whether this program uses the port for HTTP/3 already, with another address.</param>
+    /// <exception cref="System.Net.Sockets.SocketException">The address is in use or not allowed.</exception>
+    public IServerListener ListenForHttp3(ConnectionTable connections, IListenerEvents events, bool isPortOurs = false) => new QuicServer(
+        Current.Settings.Address,
+        "h3",
+        Current.Settings.Backlog,
+        connections,
+        name => Current.Settings.FindTls(name),
+        () => new QuicSettings((long)Http3Error.None, (long)Http3Error.RequestCancelled, Current.Settings.DefaultServer.Http3MaxStreams),
+        client => new Http3Connection(this, client),
+        OnQuicHandshake,
+        events,
+        isPortOurs);
+
+    private void OnQuicHandshake(Exception? error)
+    {
+        Services.Metrics.CountHandshake(error is null);
+        if (error is not null && Log.IsEnabled(LogLevel.Info))
+        {
+            Log.Write(LogLevel.Info, LogEvent.HandshakeFailed, $"a QUIC handshake failed: {error.Message}");
+        }
+    }
+
     /// <summary>
     /// Uses other settings from the next request on. Call <see cref="ConnectionTable.SettingsChanged"/>
     /// afterwards, and free the old settings once <see cref="ConnectionTable.CollectSettingsInUse"/>
@@ -78,6 +105,9 @@ internal sealed class ListenerState
         Http2Exchanges = previous?.Settings.DefaultServer.MaxHeaders == maxHeaders
             ? previous.Http2Exchanges
             : new ObjectPool<Http2Exchange>(() => new Http2Exchange(maxHeaders));
+        Http3Exchanges = previous?.Settings.DefaultServer.MaxHeaders == maxHeaders
+            ? previous.Http3Exchanges
+            : new ObjectPool<Http3Exchange>(() => new Http3Exchange(maxHeaders));
     }
 
     public HttpListenerSettings Settings { get; }
@@ -88,6 +118,8 @@ internal sealed class ListenerState
     public ObjectPool<Http1Exchange> Exchanges { get; }
 
     public ObjectPool<Http2Exchange> Http2Exchanges { get; }
+
+    public ObjectPool<Http3Exchange> Http3Exchanges { get; }
 }
 
 /// <summary>The Date header, formatted at most once per second.</summary>

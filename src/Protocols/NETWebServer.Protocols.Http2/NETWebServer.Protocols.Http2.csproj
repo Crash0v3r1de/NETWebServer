@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.Protocols.Http3" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
   </ItemGroup>
 </Project>

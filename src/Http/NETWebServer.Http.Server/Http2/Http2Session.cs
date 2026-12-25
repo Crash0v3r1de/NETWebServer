@@ -267,7 +267,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
     {
         try
         {
-            exchange.Settle();
+            exchange.Settle(exchange.IsGone);
             _endpoint.Pipeline.Log(exchange);
             _endpoint.Services.Metrics.Count(exchange);
             exchange.Release();
@@ -473,6 +473,4 @@ internal sealed partial class Http2Session : ITimeoutHandler
             StartPump();
         }
     }
-
-    internal static HttpFailure ClientGone() => new(400, "the client closed the connection or the stream");
 }

@@ -15,6 +15,7 @@ A small coverage-guided fuzzer. SharpFuzz adds coverage counters to a copy of th
 | `cache-file` | A changed file is refused, and one with correct checksums gives back what was written |
 | `cache-headers` | What the headers of a response forbid is never stored, whatever stands beside it |
 | `hpack` | Header blocks of HTTP/2 that build on each other are read or refused, and keep their meaning when written again |
+| `http3` | Header blocks, settings and frames of HTTP/3 are read or refused, and keep their meaning when written again |
 | `client-hello` | The first message of TLS: a start never gives another result than the whole, and names have only valid characters |
 | `jwt` | Tokens and key sets are read or refused, only a real signature counts, and no token is good after its end |
 | `config` | Parses or refuses with a position, writes back the same bytes, and finishes quickly |

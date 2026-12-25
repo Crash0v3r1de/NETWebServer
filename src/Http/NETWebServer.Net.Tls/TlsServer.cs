@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -36,6 +37,9 @@ public sealed record TlsServerSettings
 
     /// <summary>The protocols that clients may choose from in the handshake, the best one first. Empty takes no part in that.</summary>
     public IReadOnlyList<string> ApplicationProtocols { get; init; } = ["http/1.1"];
+
+    /// <summary>The protocol that clients can use over QUIC, or null for none.</summary>
+    public string? QuicProtocol { get; init; }
 
     /// <summary>Refuses every handshake. For the default server, so that unknown names learn nothing.</summary>
     public bool RejectHandshake { get; init; }
@@ -80,6 +84,9 @@ public sealed class TlsServer : IDisposable
     /// <summary>Null when every handshake is refused.</summary>
     internal SslServerAuthenticationOptions? Options { get; private set; }
 
+    /// <summary>The same for QUIC, or null when it is refused. The check of a client's certificate is not set, because it needs the connection.</summary>
+    internal SslServerAuthenticationOptions? QuicOptions { get; private set; }
+
     /// <exception cref="TlsConfigurationException">The files cannot be used.</exception>
     public static TlsServer Create(TlsServerSettings settings)
     {
@@ -107,6 +114,41 @@ public sealed class TlsServer : IDisposable
         foreach (X509Certificate2 authority in _authorities)
         {
             authority.Dispose();
+        }
+    }
+
+    /// <summary>Why a client's certificate is not valid here, or null.</summary>
+    internal string? FindProblem(X509Chain? chain, SslPolicyErrors errors)
+    {
+        if (Verification == ClientVerification.OptionalNoCa)
+        {
+            return "not checked";
+        }
+
+        if (errors != SslPolicyErrors.None || chain is null)
+        {
+            string details = string.Join(", ", chain?.ChainStatus.Select(s => s.Status.ToString()).Distinct() ?? []);
+            return details.Length > 0 ? details : errors.ToString();
+        }
+
+        return chain.ChainElements.Count - 1 > VerificationDepth ? "the certificate chain is too long" : null;
+    }
+
+    /// <summary>.NET decodes international names. The Host header and the configuration use the encoded form.</summary>
+    internal static string? NameOf(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return null;
+        }
+
+        try
+        {
+            return (Ascii.IsValid(name) ? name : new IdnMapping().GetAscii(name)).ToLowerInvariant();
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 
@@ -150,13 +192,29 @@ public sealed class TlsServer : IDisposable
             throw new TlsConfigurationException($"certificate \"{settings.CertificateFile}\" cannot be used: {e.Message}");
         }
 
+        Options = CreateOptions(settings, context);
+        Options.EnabledSslProtocols = settings.Protocols;
+        Options.ApplicationProtocols = settings.ApplicationProtocols.Count == 0 ? null : [.. settings.ApplicationProtocols.Select(p => new SslApplicationProtocol(p))];
+        if (settings.Verification != ClientVerification.Off)
+        {
+            Options.RemoteCertificateValidationCallback = TlsTransport.CheckClient;
+        }
+
+        if (settings.QuicProtocol is { } protocol)
+        {
+            QuicOptions = CreateOptions(settings, context);
+            QuicOptions.EnabledSslProtocols = SslProtocols.Tls13;
+            QuicOptions.ApplicationProtocols = [new SslApplicationProtocol(protocol)];
+        }
+    }
+
+    private SslServerAuthenticationOptions CreateOptions(TlsServerSettings settings, SslStreamCertificateContext context)
+    {
         bool verify = settings.Verification != ClientVerification.Off;
-        Options = new SslServerAuthenticationOptions
+        var options = new SslServerAuthenticationOptions
         {
             ServerCertificateContext = context,
-            EnabledSslProtocols = settings.Protocols,
             AllowRenegotiation = false,
-            ApplicationProtocols = settings.ApplicationProtocols.Count == 0 ? null : [.. settings.ApplicationProtocols.Select(p => new SslApplicationProtocol(p))],
             ClientCertificateRequired = verify,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
 
@@ -173,8 +231,9 @@ public sealed class TlsServer : IDisposable
             };
             policy.CustomTrustStore.AddRange(_authorities);
             policy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2"));
-            Options.CertificateChainPolicy = policy;
-            Options.RemoteCertificateValidationCallback = TlsTransport.CheckClient;
+            options.CertificateChainPolicy = policy;
         }
+
+        return options;
     }
 }

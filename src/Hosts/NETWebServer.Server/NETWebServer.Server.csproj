@@ -28,4 +28,19 @@
     <ProjectReference Include="../../Http/NETWebServer.Http.Gateway/NETWebServer.Http.Gateway.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http.Metrics/NETWebServer.Http.Metrics.csproj" />
   </ItemGroup>
+
+  <!-- An AOT program does not bring the QUIC library of the runtime. Reasons: docs/spikes/02-msquic-aot.md -->
+  <Target Name="NwsAddMsQuic" BeforeTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishAot)' == 'true' and $(RuntimeIdentifier.StartsWith('win-'))">
+    <PropertyGroup>
+      <_NwsIsOtherRuntime Condition="'$(NwsMsQuicDir)' == '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">true</_NwsIsOtherRuntime>
+      <NwsMsQuicDir Condition="'$(NwsMsQuicDir)' == ''">$(NetCoreTargetingPackRoot)\..\shared\Microsoft.NETCore.App\$(BundledNETCoreAppPackageVersion)</NwsMsQuicDir>
+      <_NwsMsQuic>$([System.IO.Path]::GetFullPath('$(NwsMsQuicDir)\msquic.dll'))</_NwsMsQuic>
+    </PropertyGroup>
+    <Error Condition="'$(_NwsIsOtherRuntime)' == 'true'"
+           Text="The installed runtime is $(NETCoreSdkRuntimeIdentifier); msquic.dll for $(RuntimeIdentifier) must be supplied with NwsMsQuicDir." />
+    <Error Condition="!Exists('$(_NwsMsQuic)')" Text="msquic.dll not found: $(_NwsMsQuic)" />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(_NwsMsQuic)" RelativePath="msquic.dll" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

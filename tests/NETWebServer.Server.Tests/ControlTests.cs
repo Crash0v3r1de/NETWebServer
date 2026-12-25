@@ -187,12 +187,15 @@ public class ControlTests
             await client.ConnectAsync("127.0.0.1", server.Port(0));
             NetworkStream stream = client.GetStream();
             await stream.WriteAsync("GET /a.txt HTTP/1.1\r\nHost: a\r\n\r\nGET /a.txt HTTP/1.1\r\nHost: b\r\n\r\n"u8.ToArray());
+            // With the first answer here, the server has begun with the second request.
+            using var reader = new StreamReader(stream);
+            Assert.Equal("HTTP/1.1 200 OK", await reader.ReadLineAsync());
             await Task.Delay(200);
             Assert.Equal(0, server.Signal(command).ExitCode);
             if (command == "quit")
             {
                 Assert.False(server.Process.HasExited);
-                string answer = await new StreamReader(stream).ReadToEndAsync();
+                string answer = await reader.ReadToEndAsync();
                 Assert.Equal(3, answer.Split("content").Length);
             }
 

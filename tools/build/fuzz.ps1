@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'http1-head', 'http1-chunked', 'http1-response', 'cgi-response', 'fastcgi', 'memcached', 'dns', 'preface', 'cache-file', 'cache-headers', 'config')][string]$Target = 'all',
+    [ValidateSet('all', 'http1-head', 'http1-chunked', 'http1-response', 'cgi-response', 'fastcgi', 'memcached', 'dns', 'preface', 'client-hello', 'cache-file', 'cache-headers', 'config', 'hpack', 'http3', 'jwt')][string]$Target = 'all',
     [double]$Minutes = 10,
     [int]$Seed = (Get-Random)
 )
@@ -24,7 +24,7 @@ try {
     dotnet "$tool\NETWebServer.Fuzz.dll" --instrument $program
     if ($LASTEXITCODE -ne 0) { throw 'instrumenting failed' }
 
-    $targets = if ($Target -eq 'all') { 'http1-head', 'http1-chunked', 'http1-response', 'cgi-response', 'fastcgi', 'memcached', 'dns', 'preface', 'cache-file', 'cache-headers', 'config' } else { , $Target }
+    $targets = if ($Target -eq 'all') { 'http1-head', 'http1-chunked', 'http1-response', 'cgi-response', 'fastcgi', 'memcached', 'dns', 'preface', 'client-hello', 'cache-file', 'cache-headers', 'config', 'hpack', 'http3', 'jwt' } else { , $Target }
     $runs = foreach ($name in $targets) {
         $output = "$root\artifacts\windows\fuzz\$name"
         New-Item -ItemType Directory -Force $output | Out-Null

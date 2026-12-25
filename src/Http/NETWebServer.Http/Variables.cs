@@ -56,6 +56,8 @@ public static class Variables
         ["server_port"] = static (e, ref w) => Number(e.Local.Port, ref w),
         ["server_name"] = static (e, ref w) => Text(e.Server.Name, ref w),
         ["server_protocol"] = static (e, ref w) => Bytes(e.Protocol, ref w),
+        ["http2"] = static (e, ref w) => e.Protocol.SequenceEqual("HTTP/2.0"u8) && Bytes("h2"u8, ref w),
+        ["http3"] = static (e, ref w) => e.Protocol.SequenceEqual("HTTP/3.0"u8) && Bytes("h3"u8, ref w),
         ["scheme"] = static (e, ref w) => Bytes(e.IsSecure ? "https"u8 : "http"u8, ref w),
         ["host"] = static (e, ref w) => Bytes(e.Host, ref w),
         ["request"] = static (e, ref w) =>

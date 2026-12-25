@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using NETWebServer.Configuration;
 using NETWebServer.Net;
@@ -185,6 +184,7 @@ public sealed class ServerSettings
         KeepAliveRequests = core.KeepAliveRequests!.Value;
         IsHttp2 = core.Http2!.Value;
         Http2MaxStreams = core.Http2MaxStreams!.Value;
+        Http3MaxStreams = core.Http3MaxStreams!.Value;
         MaxHeadBytes = core.MaxHeadBytes!.Value;
         MaxHeaders = core.MaxHeaders!.Value;
         Handlers = handlers;
@@ -225,6 +225,9 @@ public sealed class ServerSettings
     /// <summary>How many requests of one HTTP/2 connection may be in progress.</summary>
     public int Http2MaxStreams { get; }
 
+    /// <summary>The same for HTTP/3.</summary>
+    public int Http3MaxStreams { get; }
+
     public int MaxHeadBytes { get; }
 
     public int MaxHeaders { get; }
@@ -244,12 +247,13 @@ public sealed class HttpListenerSettings
     private readonly HostNames<ServerSettings> _byName;
 
     internal HttpListenerSettings(
-        IPEndPoint address, int backlog, bool isSsl, IReadOnlyList<AddressRange>? loadBalancers, ServerSettings defaultServer, HostNames<ServerSettings> byName)
+        IPEndPoint address, int backlog, bool isSsl, bool isQuic, IReadOnlyList<AddressRange>? loadBalancers, ServerSettings defaultServer, HostNames<ServerSettings> byName)
     {
         LoadBalancers = loadBalancers;
         Address = address;
         Backlog = backlog;
         IsSsl = isSsl;
+        IsQuic = isQuic;
         DefaultServer = defaultServer;
         _byName = byName;
     }
@@ -260,6 +264,9 @@ public sealed class HttpListenerSettings
 
     /// <summary>Whether clients must use TLS.</summary>
     public bool IsSsl { get; }
+
+    /// <summary>Whether it is for HTTP/3 over QUIC and not for TCP.</summary>
+    public bool IsQuic { get; }
 
     /// <summary>
     /// Who may connect, when every connection must start with a header of the PROXY protocol.
@@ -447,7 +454,10 @@ public sealed class HttpConfig : IDisposable
                 core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, false, null, scope.Directive!.Location));
             }
 
-            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value ? ["h2", "http/1.1"] : ["http/1.1"], errors) : null;
+            string? quic = core.Http3!.Value && core.Listens.Exists(l => l.Quic) ? "h3" : null;
+            TlsServer? tls = (core.Listens.Find(l => l.Quic) ?? core.Listens.Find(l => l.Ssl)) is { } secure
+                ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value ? ["h2", "http/1.1"] : ["http/1.1"], errors, quic)
+                : null;
             servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls, usage), core, realIp));
         }
     }
@@ -467,6 +477,12 @@ public sealed class HttpConfig : IDisposable
         }
 
         HttpCoreSettings core = location.Get<HttpCoreSettings>();
+        HttpCoreSettings outer = server.Get<HttpCoreSettings>();
+        if (outer.Http3!.Value && outer.Http3Advertise!.Value && outer.Listens.Find(l => l.Quic && l.Address.Port != 0) is { } quic)
+        {
+            handlers.AddFilter(FilterOrder.Headers, new Http3Advertisement(quic.Address.Port));
+        }
+
         foreach (ErrorPageRule rule in core.ErrorPages.Where(p => p.Target.IsConstant && p.Target.Prefix.StartsWith("@"u8)))
         {
             CheckNamed(server, Encoding.UTF8.GetString(rule.Target.Constant.Span), location.Directive!.Location, errors);
@@ -531,30 +547,30 @@ public sealed class HttpConfig : IDisposable
         var listeners = new List<HttpListenerSettings>();
         var byAddress = servers
             .SelectMany(s => s.Core.Listens.Select(l => (Listen: l, s.Settings, s.Core, s.RealIp)))
-            .GroupBy(x => x.Listen.Address)
+            .GroupBy(x => (x.Listen.Address, x.Listen.Quic))
             .ToList();
         foreach (var group in byAddress)
         {
             foreach (var extra in group.Where(x => x.Listen.IsDefault).Skip(1))
             {
-                errors.Add(new ConfigProblem(extra.Listen.Location, $"{group.Key} already has a default server"));
+                errors.Add(new ConfigProblem(extra.Listen.Location, $"{group.Key.Address} already has a default server"));
             }
 
             foreach (var repeated in group.GroupBy(x => x.Settings).SelectMany(g => g.Skip(1)))
             {
-                errors.Add(new ConfigProblem(repeated.Listen.Location, $"this server already listens on {group.Key}"));
+                errors.Add(new ConfigProblem(repeated.Listen.Location, $"this server already listens on {group.Key.Address}"));
             }
 
             bool ssl = group.First().Listen.Ssl;
             foreach (var different in group.Where(x => x.Listen.Ssl != ssl).Take(1))
             {
-                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key} must use \"ssl\", or none"));
+                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key.Address} must use \"ssl\", or none"));
             }
 
             bool proxyProtocol = group.First().Listen.ProxyProtocol;
             foreach (var different in group.Where(x => x.Listen.ProxyProtocol != proxyProtocol).Take(1))
             {
-                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key} must use \"proxy_protocol\", or none"));
+                errors.Add(new ConfigProblem(different.Listen.Location, $"every server on {group.Key.Address} must use \"proxy_protocol\", or none"));
             }
 
             var byName = new HostNames<ServerSettings>();
@@ -564,7 +580,7 @@ public sealed class HttpConfig : IDisposable
                 {
                     if (!byName.Add(name, entry.Settings))
                     {
-                        errors.Add(new ConfigProblem(entry.Listen.Location, $"server name \"{name.Text}\" is used twice on {group.Key}"));
+                        errors.Add(new ConfigProblem(entry.Listen.Location, $"server name \"{name.Text}\" is used twice on {group.Key.Address}"));
                     }
                 }
             }
@@ -577,16 +593,16 @@ public sealed class HttpConfig : IDisposable
             }
 
             int backlog = group.Select(x => x.Listen.Backlog).Max() ?? DefaultBacklog;
-            listeners.Add(new HttpListenerSettings(group.Key, backlog, ssl, proxyProtocol ? first.RealIp.Trusted : null, first.Settings, byName));
+            listeners.Add(new HttpListenerSettings(group.Key.Address, backlog, ssl, group.Key.Quic, proxyProtocol ? first.RealIp.Trusted : null, first.Settings, byName));
         }
 
-        foreach (var wildcard in byAddress.Where(g => g.Key.Port != 0 && (g.Key.Address.Equals(IPAddress.Any) || g.Key.Address.Equals(IPAddress.IPv6Any))))
+        foreach (var wildcard in byAddress.Where(g => g.Key.Address.Port != 0 && (g.Key.Address.Address.Equals(IPAddress.Any) || g.Key.Address.Address.Equals(IPAddress.IPv6Any))))
         {
-            AddressFamily family = wildcard.Key.AddressFamily;
-            foreach (var other in byAddress.Where(g => g != wildcard && g.Key.Port == wildcard.Key.Port && g.Key.AddressFamily == family))
+            IPEndPoint address = wildcard.Key.Address;
+            foreach (var other in byAddress.Where(g => g != wildcard && g.Key.Quic == wildcard.Key.Quic && g.Key.Address.Port == address.Port && g.Key.Address.AddressFamily == address.AddressFamily))
             {
                 errors.Add(new ConfigProblem(
-                    other.First().Listen.Location, $"{other.Key} cannot be combined with {wildcard.Key}, which already covers it"));
+                    other.First().Listen.Location, $"{other.Key.Address} cannot be combined with {address}, which already covers it"));
             }
         }
 

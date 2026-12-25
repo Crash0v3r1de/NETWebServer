@@ -68,7 +68,7 @@ public class RequestPipeline(ErrorLog log)
     }
 
     /// <summary>Refuses a request whose client certificate does not satisfy the server it asks for.</summary>
-    private bool IsClientAccepted(HttpExchange exchange, TlsTransport tls)
+    private bool IsClientAccepted(HttpExchange exchange, ITlsConnection tls)
     {
         TlsServer? wanted = exchange.Server.Tls;
         if (wanted is null || wanted.ClientPolicy != tls.Server.ClientPolicy)
