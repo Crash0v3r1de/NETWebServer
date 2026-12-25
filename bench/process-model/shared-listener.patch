@@ -1,0 +1,95 @@
+diff --git a/src/Http/NETWebServer.Net/Listener.cs b/src/Http/NETWebServer.Net/Listener.cs
+index 043eea3..e79c727 100644
+--- a/src/Http/NETWebServer.Net/Listener.cs
++++ b/src/Http/NETWebServer.Net/Listener.cs
+@@ -27,6 +27,10 @@ public sealed class Listener : IDisposable
+     private volatile bool _stopping;
+     private bool _acceptsWaiting;
+ 
++    // Set by processes.py. "port" shares the address with SO_REUSEPORT. Anything else is the start of
++    // the names of files in which the supervisor hands over a listening socket for each port.
++    private readonly string? _shared = Environment.GetEnvironmentVariable("NWS_BENCH_SHARED");
++
+     /// <summary>Opens the address. Throws <see cref="SocketException"/> if it is in use or not allowed.</summary>
+     /// <param name="address">Where to listen. Port 0 chooses a free port.</param>
+     /// <param name="backlog">How many connections may wait to be accepted.</param>
+@@ -43,6 +47,19 @@ public sealed class Listener : IDisposable
+         // Linux can spread new connections over several sockets. Windows does it with one socket.
+         int sockets = OperatingSystem.IsLinux() ? Math.Clamp(Environment.ProcessorCount / 2, 1, 4) : 1;
+         var opened = new List<Socket>();
++        if (_shared is not null)
++        {
++            Socket socket = _shared == "port" ? Open(address, reusePort: true) : Receive($"{_shared}.{address.Port}");
++            if (_shared == "port")
++            {
++                socket.Listen(backlog);
++            }
++
++            Address = address;
++            _sockets = [socket];
++            return;
++        }
++
+         try
+         {
+             Socket first = Open(address, reusePort: false);
+@@ -75,8 +92,31 @@ public sealed class Listener : IDisposable
+ 
+     public IPEndPoint Address { get; }
+ 
++    private static Socket Receive(string path)
++    {
++        while (!File.Exists(path))
++        {
++            Thread.Sleep(10);
++        }
++
++#pragma warning disable CA1416
++        return new Socket(new SocketInformation { ProtocolInformation = File.ReadAllBytes(path), Options = SocketInformationOptions.Listening });
++#pragma warning restore CA1416
++    }
++
+     public void Start()
+     {
++        if (_shared is not null and not "port")
++        {
++            // Two processes cannot use one socket with completion ports, but both can wait for it.
++            for (int i = 0; i < Math.Clamp(Environment.ProcessorCount / 4, 1, 4); i++)
++            {
++                new Thread(AcceptBlocking) { IsBackground = true }.Start();
++            }
++
++            return;
++        }
++
+         int loopsPerSocket = _sockets.Length > 1 ? 1 : Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+         foreach (Socket socket in _sockets)
+         {
+@@ -148,6 +188,27 @@ public sealed class Listener : IDisposable
+         }
+     }
+ 
++    private void AcceptBlocking()
++    {
++        while (!_stopping)
++        {
++            try
++            {
++                Accept(_sockets[0].Accept());
++            }
++            catch (Exception e) when (e is SocketException or ObjectDisposedException)
++            {
++                if (_stopping)
++                {
++                    return;
++                }
++
++                _events.AcceptFailed(e);
++                Thread.Sleep(100);
++            }
++        }
++    }
++
+     private async Task AcceptLoopAsync(Socket listener)
+     {
+         while (!_stopping)

@@ -102,3 +102,7 @@ Every figure in the results names the tool that produced it.
 - **Program size.** The Kestrel subject contains both forms, so also our pipeline. Its size is not that of Kestrel alone.
 - **Connection limit.** The Kestrel subject counts connections itself instead of using `MaxConcurrentConnections`, which does the same work but does not show the number.
 - **nginx** needs a program given with `-Nginx`. It cannot count uploaded bytes, so it is left out of uploads, and it always sends a `Server` header.
+
+## One process or several
+
+That test has its own tool: [process-model](process-model/README.md).

@@ -2,6 +2,8 @@
 
 How to run the comparison, and what the results contain. The results so far are in [engine-comparison-results.md](engine-comparison-results.md).
 
+Another test, of one process against several, has its own [tool](../../bench/process-model/README.md) and [results](process-model-results.md).
+
 ## On one machine, for development
 
 ```powershell
