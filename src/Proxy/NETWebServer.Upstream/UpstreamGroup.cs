@@ -432,7 +432,7 @@ public sealed class UpstreamGroup : IDisposable
 
     // --- Idle connections ---
 
-    internal UpstreamConnection? TryTake(Peer peer, TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap)
+    internal UpstreamConnection? TryTake(Peer peer, TlsClient? tls, string tlsName, Func<Transport, BufferPool, Translator>? wrap)
     {
         while (true)
         {

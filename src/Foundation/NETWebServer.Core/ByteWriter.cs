@@ -47,6 +47,21 @@ public ref struct ByteWriter(Span<byte> destination)
         _destination[Length++] = value;
     }
 
+    /// <summary>Takes the next bytes for the caller to fill. Returns false if there are not enough.</summary>
+    public bool TryReserve(int length, out Span<byte> reserved)
+    {
+        if (length > _destination.Length - Length)
+        {
+            Truncated = true;
+            reserved = default;
+            return false;
+        }
+
+        reserved = _destination.Slice(Length, length);
+        Length += length;
+        return true;
+    }
+
     /// <summary>Appends text as UTF-8.</summary>
     public void Append(scoped ReadOnlySpan<char> text)
     {

@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using NETWebServer.Core;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 
@@ -98,7 +99,7 @@ public sealed class Peer
     internal bool IsRemoved { get; set; }
 
     /// <summary>Takes a waiting connection that can be used for these settings, or returns null.</summary>
-    public UpstreamConnection? TryTake(TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap = null) =>
+    public UpstreamConnection? TryTake(TlsClient? tls, string tlsName, Func<Transport, BufferPool, Translator>? wrap = null) =>
         Group.TryTake(this, tls, tlsName, wrap);
 
     /// <summary>Opens a new connection.</summary>
@@ -109,6 +110,6 @@ public sealed class Peer
     /// For servers that do not speak HTTP: translates between their protocol and the CGI form of a
     /// response. The same function must be given to <see cref="TryTake"/>.
     /// </param>
-    public ValueTask<ConnectResult> ConnectAsync(TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap = null) =>
+    public ValueTask<ConnectResult> ConnectAsync(TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap = null) =>
         UpstreamConnection.OpenAsync(this, Group.Services, tls, tlsName, timeoutMs, wrap);
 }

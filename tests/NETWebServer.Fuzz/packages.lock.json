@@ -64,6 +64,12 @@
           "NETWebServer.Core": "[0.1.0, )"
         }
       },
+      "netwebserver.protocols.http2": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
+      },
       "netwebserver.protocols.preface": {
         "type": "Project"
       }

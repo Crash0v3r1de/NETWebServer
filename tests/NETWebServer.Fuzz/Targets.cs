@@ -2,9 +2,11 @@ using System.Buffers.Binary;
 using System.Text;
 using NETWebServer.Cache;
 using NETWebServer.Configuration;
+using NETWebServer.Core;
 using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Dns;
 using NETWebServer.Protocols.Http1;
+using NETWebServer.Protocols.Http2;
 using NETWebServer.Protocols.Preface;
 
 namespace NETWebServer.Fuzz;
@@ -28,6 +30,7 @@ internal static class Targets
         ["cache-file"] = CacheFile,
         ["cache-headers"] = CacheHeaders,
         ["config"] = Config,
+        ["hpack"] = Hpack,
     };
 
     private static void Http1Head(byte[] input, Random random)
@@ -263,6 +266,53 @@ internal static class Targets
         Require(freshness.Until > Now && freshness.Until <= Now + int.MaxValue && freshness.Since <= Now, "impossible times");
         Require(freshness is { WhileRevalidating: >= 0, IfError: >= 0 }, "negative times");
         Require(rules.Vary is null || (rules.Vary != "*" && rules.Vary.Split(',').All(n => HttpSyntax.IsToken(Encoding.ASCII.GetBytes(n)))), "variants that nobody can tell apart");
+    }
+
+    /// <summary>Several header blocks for one connection. What was decoded must survive being encoded again.</summary>
+    private static void Hpack(byte[] input, Random random)
+    {
+        var decoder = new HpackDecoder();
+        var second = new HpackDecoder();
+        while (input.Length > 0)
+        {
+            // The first byte is the length of a block, so that blocks can build on each other.
+            int length = Math.Min(input[0], input.Length - 1);
+            var headers = new HeaderList();
+            if (!decoder.TryDecode(input.AsSpan(1, length), ref headers))
+            {
+                return;
+            }
+
+            var writer = new ByteWriter(new byte[headers.Bytes * 2 + headers.All.Count * 16]);
+            foreach ((string name, string value) in headers.All)
+            {
+                HpackEncoder.Write(ref writer, Encoding.Latin1.GetBytes(name), Encoding.Latin1.GetBytes(value), isSecret: random.Next(2) == 0);
+            }
+
+            var again = new HeaderList();
+            Require(!writer.Truncated && second.TryDecode(writer.Written, ref again), "our own block cannot be read");
+            Require(again.All.SequenceEqual(headers.All.Select(h => (h.Name.ToLowerInvariant(), h.Value))), "a header has changed");
+            input = input[(1 + length)..];
+        }
+    }
+
+    private sealed class HeaderList : IHeaderSink
+    {
+        public List<(string Name, string Value)> All { get; } = [];
+
+        public int Bytes { get; private set; }
+
+        public void OnHeader(scoped ReadOnlySpan<byte> name, scoped ReadOnlySpan<byte> value)
+        {
+            if (!HttpSyntax.IsToken(name.StartsWith(":"u8) ? name[1..] : name))
+            {
+                // The connection refuses such a request before anything is written again.
+                return;
+            }
+
+            All.Add((Encoding.Latin1.GetString(name), Encoding.Latin1.GetString(value)));
+            Bytes += name.Length + value.Length;
+        }
     }
 
     private static int Count(IReadOnlyList<ConfigDirective> directives) =>

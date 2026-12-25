@@ -50,6 +50,8 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("keepalive_timeout", HttpAndServer, 1, 1, c => Of(c).KeepAliveTimeout = c.Time(0)),
         new("keepalive_requests", HttpAndServer, 1, 1, c => Of(c).KeepAliveRequests = (int)c.Number(0, 1, int.MaxValue)),
         new("client_max_body_size", All, 1, 1, c => Of(c).MaxBodyBytes = c.Size(0)),
+        new("http2", HttpAndServer, 1, 1, c => Of(c).Http2 = c.Flag(0)),
+        new("http2_max_concurrent_streams", HttpAndServer, 1, 1, c => Of(c).Http2MaxStreams = (int)c.Number(0, 1, 1000)),
         new("large_client_header_buffers", HttpAndServer, 2, 2, SetHeaderBuffers),
         new("max_headers", HttpAndServer, 1, 1, c => Of(c).MaxHeaders = (int)c.Number(0, 1, 1000)),
         new("server_tokens", All, 1, 1, SetServerTokens),
@@ -92,6 +94,10 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     public int? KeepAliveRequests { get; private set; }
 
+    public bool? Http2 { get; private set; }
+
+    public int? Http2MaxStreams { get; private set; }
+
     /// <summary>Zero means no limit, as in nginx.</summary>
     public long? MaxBodyBytes { get; private set; }
 
@@ -114,6 +120,8 @@ public sealed class HttpCoreSettings : IConfigSettings
         SendTimeout ??= from?.SendTimeout ?? TimeSpan.FromSeconds(30);
         KeepAliveTimeout ??= from?.KeepAliveTimeout ?? TimeSpan.FromSeconds(75);
         KeepAliveRequests ??= from?.KeepAliveRequests ?? 1000;
+        Http2 ??= from?.Http2 ?? false;
+        Http2MaxStreams ??= from?.Http2MaxStreams ?? 128;
         MaxBodyBytes ??= from?.MaxBodyBytes ?? 1024 * 1024;
         MaxHeadBytes ??= from?.MaxHeadBytes ?? Http1RequestParser.MaxHeadBytes;
         MaxHeaders ??= from?.MaxHeaders ?? 100;
@@ -226,7 +234,7 @@ public sealed class HttpCoreSettings : IConfigSettings
             }
             else
             {
-                c.Error(i, option is "http2" or "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
+                c.Error(i, option is "http2" ? "HTTP/2 is turned on with \"http2 on;\" in the server block" : option is "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
                 return;
             }
         }

@@ -12,6 +12,7 @@
     <NwsLayer Include="NETWebServer.Logging" Layer="2" />
     <NwsLayer Include="NETWebServer.Net" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Http1" Layer="2" />
+    <NwsLayer Include="NETWebServer.Protocols.Http2" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Dns" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Cgi" Layer="2" />
     <NwsLayer Include="NETWebServer.Protocols.Preface" Layer="2" />

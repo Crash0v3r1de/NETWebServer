@@ -9,11 +9,13 @@
     <PackageReference Include="SharpFuzz" Version="2.3.0" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
     <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Cgi/NETWebServer.Protocols.Cgi.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
     <ProjectReference Include="../../src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
   </ItemGroup>
 </Project>

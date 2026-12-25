@@ -466,8 +466,8 @@ public sealed class Http1RequestParser
     private static bool StartsWithIgnoreCase(ReadOnlySpan<byte> value, ReadOnlySpan<byte> prefix) =>
         value.Length >= prefix.Length && Ascii.EqualsIgnoreCase(value[..prefix.Length], prefix);
 
-    // Methods are case-sensitive.
-    private static HttpMethod FindMethod(ReadOnlySpan<byte> name) => name.Length switch
+    /// <summary>Finds a method. Methods are case-sensitive.</summary>
+    public static HttpMethod FindMethod(ReadOnlySpan<byte> name) => name.Length switch
     {
         3 when name.SequenceEqual("GET"u8) => HttpMethod.Get,
         3 when name.SequenceEqual("PUT"u8) => HttpMethod.Put,

@@ -210,7 +210,7 @@ public sealed class HttpConfigTests : IDisposable
     [InlineData("listen x;", "invalid address")]
     [InlineData("listen 70000;", "invalid address")]
     [InlineData("listen 10.1:80;", "invalid address")]
-    [InlineData("listen 80 http2;", "not supported yet")]
+    [InlineData("listen 80 http2;", "http2 on;")]
     [InlineData("listen 80 ssl;", "needs \"ssl_certificate\"")]
     [InlineData("listen 80 ssl; ssl_certificate missing.pem;", "needs \"ssl_certificate_key\"")]
     [InlineData("listen 80; listen 80;", "already listens")]

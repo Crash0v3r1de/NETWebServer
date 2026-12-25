@@ -45,7 +45,7 @@ public sealed class TlsSettings : IConfigSettings
     }
 
     /// <summary>Loads the files. Reports a problem at <paramref name="location"/> and returns null if they cannot be used.</summary>
-    internal TlsServer? Load(ConfigLocation location, List<ConfigProblem> errors)
+    internal TlsServer? Load(ConfigLocation location, bool allowHttp2, List<ConfigProblem> errors)
     {
         if (_reject != true && (_certificate is null || _key is null))
         {
@@ -61,6 +61,7 @@ public sealed class TlsSettings : IConfigSettings
                 KeyFile = _key ?? "",
                 Protocols = _protocols!.Value,
                 AllowResume = _resume!.Value,
+                AllowHttp2 = allowHttp2,
                 RejectHandshake = _reject!.Value,
                 Verification = _verification!.Value,
                 ClientAuthorityFile = _authorities,

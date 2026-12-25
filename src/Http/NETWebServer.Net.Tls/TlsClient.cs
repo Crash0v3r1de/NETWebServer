@@ -23,6 +23,9 @@ public sealed record TlsClientSettings
 
     public bool AllowResume { get; init; } = true;
 
+    /// <summary>Whether to speak HTTP/2 with the server instead of HTTP/1.1.</summary>
+    public bool Http2 { get; init; }
+
     /// <summary>A PEM file with a certificate that proves who we are, or null.</summary>
     public string? CertificateFile { get; init; }
 
@@ -84,7 +87,7 @@ public sealed class TlsClient : IDisposable
             EnabledSslProtocols = _settings.Protocols,
             AllowRenegotiation = false,
             AllowTlsResume = _settings.AllowResume,
-            ApplicationProtocols = [SslApplicationProtocol.Http11],
+            ApplicationProtocols = [_settings.Http2 ? SslApplicationProtocol.Http2 : SslApplicationProtocol.Http11],
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             ClientCertificateContext = _context,
             RemoteCertificateValidationCallback = (_, _, chain, errors) => Check(chain, errors, problem),
@@ -152,6 +155,9 @@ public sealed class TlsClient : IDisposable
 public sealed class TlsClientTransport(Transport inner, TlsClient client, string name, MemoryBudget budget)
     : SecureTransport(inner, stream => new SslStream(stream, leaveInnerStreamOpen: true))
 {
+    /// <summary>Whether the server agreed to HTTP/2 in the handshake.</summary>
+    public bool IsHttp2 => IsOpen && Ssl.NegotiatedApplicationProtocol == SslApplicationProtocol.Http2;
+
     /// <summary>
     /// Does the handshake. Whatever the other side sends before it is part of the handshake or an
     /// error, so nobody can put plain text in front of the encrypted answer.

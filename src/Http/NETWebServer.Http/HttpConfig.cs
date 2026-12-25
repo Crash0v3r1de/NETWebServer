@@ -171,6 +171,8 @@ public sealed class ServerSettings
         HeaderTimeoutMs = (long)core.HeaderTimeout!.Value.TotalMilliseconds;
         KeepAliveTimeoutMs = (long)core.KeepAliveTimeout!.Value.TotalMilliseconds;
         KeepAliveRequests = core.KeepAliveRequests!.Value;
+        IsHttp2 = core.Http2!.Value;
+        Http2MaxStreams = core.Http2MaxStreams!.Value;
         MaxHeadBytes = core.MaxHeadBytes!.Value;
         MaxHeaders = core.MaxHeaders!.Value;
         Handlers = handlers;
@@ -200,6 +202,12 @@ public sealed class ServerSettings
     public long KeepAliveTimeoutMs { get; }
 
     public int KeepAliveRequests { get; }
+
+    /// <summary>Whether clients may use HTTP/2. Without TLS the default server of the address decides.</summary>
+    public bool IsHttp2 { get; }
+
+    /// <summary>How many requests of one HTTP/2 connection may be in progress.</summary>
+    public int Http2MaxStreams { get; }
 
     public int MaxHeadBytes { get; }
 
@@ -416,7 +424,7 @@ public sealed class HttpConfig : IDisposable
                 core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, false, null, scope.Directive!.Location));
             }
 
-            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, errors) : null;
+            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value, errors) : null;
             servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls), core, realIp));
         }
     }

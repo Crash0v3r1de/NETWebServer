@@ -4,8 +4,8 @@ using NETWebServer.Net;
 namespace NETWebServer.Upstream;
 
 /// <summary>
-/// Stands between a connection and a server that does not speak HTTP, and turns the server's
-/// answers into the CGI form of a response. This class passes everything on unchanged, which is
+/// Stands between a connection and a server that does not speak HTTP/1.1, and turns the server's
+/// answers into a form that the connection can read. This class passes everything on unchanged, which is
 /// right for servers that answer in that form already.
 /// </summary>
 public class Translator : Transport
@@ -23,6 +23,15 @@ public class Translator : Transport
 
     /// <summary>Whether the last answer was read to its end, so that the connection can carry another request.</summary>
     public virtual bool CanReuse => false;
+
+    /// <summary>Whether answers are in the CGI form. Otherwise they are complete HTTP/1.1 responses.</summary>
+    public virtual bool IsCgi => true;
+
+    /// <summary>Whether the server said that it did not begin with the request, so that repeating it is always safe.</summary>
+    public virtual bool WasRefused { get => false; protected set => _ = value; }
+
+    /// <summary>What followed the body, each as <c>name: value\r\n</c>. Known when the body has ended.</summary>
+    public virtual ReadOnlySpan<byte> Trailers => default;
 
     protected Transport Inner { get; }
 

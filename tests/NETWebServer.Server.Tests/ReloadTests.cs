@@ -12,6 +12,9 @@ public class ReloadTests(ITestOutputHelper output)
 {
     private const int Reloads = 1000;
 
+    /// <summary>On Linux the private memory includes ranges that are only reserved, so the resident memory tells more there.</summary>
+    private static long Memory(Process process) => OperatingSystem.IsWindows() ? process.PrivateMemorySize64 : process.WorkingSet64;
+
     [Fact]
     public void Relative_certificate_paths_start_in_the_configuration_directory()
     {
@@ -137,7 +140,7 @@ public class ReloadTests(ITestOutputHelper output)
             {
                 // Before this the server is still warming up: compiling, and filling its pools.
                 server.Process.Refresh();
-                memoryEarly = server.Process.PrivateMemorySize64;
+                memoryEarly = Memory(server.Process);
             }
         }
 
@@ -145,12 +148,12 @@ public class ReloadTests(ITestOutputHelper output)
         await stop.CancelAsync();
         await Task.WhenAll(clients);
         server.Process.Refresh();
-        output.WriteLine($"private memory: {memoryEarly >> 20} MB after {Reloads / 2} reloads, {server.Process.PrivateMemorySize64 >> 20} MB at the end");
+        output.WriteLine($"memory: {memoryEarly >> 20} MB after {Reloads / 2} reloads, {Memory(server.Process) >> 20} MB at the end");
 
         Assert.Empty(problems.Take(5));
         Assert.True(served > Reloads, $"only {served} requests");
         Assert.Equal(["CN=one.test", "CN=two.test"], names.Keys.Order());
-        Assert.True(server.Process.PrivateMemorySize64 < memoryEarly + (20 << 20), "memory grows with each reload");
+        Assert.True(Memory(server.Process) < memoryEarly + (20 << 20), "memory grows with each reload");
         server.Signal("quit");
         server.AssertEnds();
         Assert.DoesNotContain("[error]", server.ErrorLog, StringComparison.Ordinal);

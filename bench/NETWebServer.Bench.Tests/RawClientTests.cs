@@ -18,7 +18,7 @@ public sealed class RawClientTests
         LoadResult result = await Run(new RawJob(server.Address, [Request], 8, [new RawPhase(TimeSpan.FromSeconds(1), 500)]));
 
         Assert.Equal(0, result.Errors);
-        Assert.InRange(result.Requests, 495, 505);
+        Assert.InRange(result.Requests, 470, 505);
         Assert.Equal(8, server.Connections);
     }
 

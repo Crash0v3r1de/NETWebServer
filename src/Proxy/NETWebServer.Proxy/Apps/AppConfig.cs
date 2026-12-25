@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using NETWebServer.Core;
 using NETWebServer.Configuration;
 using NETWebServer.Http;
 using NETWebServer.Net;
@@ -160,7 +161,7 @@ internal abstract class AppConfig : ProxyConfig
 /// <summary>The <c>fastcgi_*</c> directives of one block.</summary>
 internal sealed class FastCgiConfig : AppConfig
 {
-    private static readonly Func<Transport, Translator> Wrap = t => new FastCgiTransport(t);
+    private static readonly Func<Transport, BufferPool, Translator> Wrap = (t, _) => new FastCgiTransport(t);
 
     private string? _index;
     private ByteRegex? _split;
@@ -310,7 +311,7 @@ internal sealed class FastCgiConfig : AppConfig
 /// <summary>The <c>uwsgi_*</c> directives of one block.</summary>
 internal sealed class UwsgiConfig : AppConfig
 {
-    private static readonly Func<Transport, Translator> Wrap = t => new Translator(t);
+    private static readonly Func<Transport, BufferPool, Translator> Wrap = (t, _) => new Translator(t);
 
     private byte? _modifier1;
     private byte? _modifier2;
@@ -369,7 +370,7 @@ internal sealed class UwsgiConfig : AppConfig
 /// <summary>The <c>scgi_*</c> directives of one block.</summary>
 internal sealed class ScgiConfig : AppConfig
 {
-    private static readonly Func<Transport, Translator> Wrap = t => new Translator(t);
+    private static readonly Func<Transport, BufferPool, Translator> Wrap = (t, _) => new Translator(t);
 
     public static IReadOnlyList<DirectiveSpec> Specs { get; } = [.. ForApps("scgi_")];
 
@@ -384,7 +385,7 @@ internal sealed class ScgiConfig : AppConfig
 /// <summary>The <c>memcached_*</c> directives of one block.</summary>
 internal sealed class MemcachedConfig : ProxyConfig
 {
-    private static readonly Func<Transport, Translator> Wrap = t => new MemcachedTransport(t);
+    private static readonly Func<Transport, BufferPool, Translator> Wrap = (t, _) => new MemcachedTransport(t);
 
     private uint? _gzipFlag;
     private ValueTemplate? _key;

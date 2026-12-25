@@ -5,6 +5,7 @@ using NETWebServer.Net;
 using NETWebServer.Platform;
 using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
+using NETWebServer.Protocols.Http2;
 using NETWebServer.Protocols.Preface;
 
 namespace NETWebServer.Http.Server;
@@ -69,6 +70,9 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     private int _unlogged;
     private PromptWork? _nextTurn;
 
+    // Set once if the connection turns out to use HTTP/2. From then on it does all the work.
+    private volatile Http2Session? _http2;
+
     public Http1Connection(Http1Endpoint endpoint, Transport transport)
     {
         _endpoint = endpoint;
@@ -77,7 +81,7 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     }
 
     /// <summary>What the current request and those not logged yet use. An idle connection looks again before it goes on.</summary>
-    public override object? SettingsInUse => Volatile.Read(ref _state) == Active ? _current?.Settings : null;
+    public override object? SettingsInUse => _http2 is not null || Volatile.Read(ref _state) == Active ? _current?.Settings : null;
 
     private bool IsClosing => _closing || _endpoint.IsClosed;
 
@@ -85,6 +89,13 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
     public override void SettingsChanged()
     {
+        if (_http2 is { } session)
+        {
+            // Its streams keep the settings they started with, and new requests need a new connection.
+            session.CloseWhenIdle();
+            return;
+        }
+
         if (_endpoint.IsClosed || (_current is { } current && !CanChange(current, _endpoint.Current)))
         {
             CloseWhenIdle();
@@ -94,11 +105,22 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
     public override void CloseWhenIdle()
     {
         _closing = true;
+        if (_http2 is { } session)
+        {
+            session.CloseWhenIdle();
+            return;
+        }
+
         CloseIfIdle();
     }
 
     public override bool CloseIfIdle()
     {
+        if (_http2 is { } session)
+        {
+            return session.CloseIfIdle();
+        }
+
         if (Interlocked.CompareExchange(ref _state, Closed, Idle) != Idle)
         {
             return false;
@@ -140,6 +162,12 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
 
             if (!await OpenAsync().ConfigureAwait(false))
             {
+                return;
+            }
+
+            if (_transport is TlsTransport { IsHttp2: true })
+            {
+                await ServeHttp2Async().ConfigureAwait(false);
                 return;
             }
 
@@ -208,6 +236,12 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
                     }
                 }
 
+                if (requests == 0 && Current.Tls is null && Current.Settings.DefaultServer.IsHttp2 && await IsHttp2PrefaceAsync().ConfigureAwait(false))
+                {
+                    await ServeHttp2Async().ConfigureAwait(false);
+                    return;
+                }
+
                 if (!UseCurrentSettings())
                 {
                     return;
@@ -271,6 +305,67 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
             _transport.Dispose();
             ReturnBuffers();
         }
+    }
+
+    // --- HTTP/2 ---
+
+    /// <summary>Whether the first bytes are those of an HTTP/2 client. They can never start a valid HTTP/1.x request.</summary>
+    private async ValueTask<bool> IsHttp2PrefaceAsync()
+    {
+        while (true)
+        {
+            // A method that starts with the same letters, such as PRINT, differs before the target.
+            int length = Math.Min(_end - _start, Http2Defaults.Preface.Length);
+            if (!_input.Span.Slice(_start, length).SequenceEqual(Http2Defaults.Preface[..length]))
+            {
+                return false;
+            }
+
+            if (length == Http2Defaults.Preface.Length)
+            {
+                return true;
+            }
+
+            _endpoint.Timers.Schedule(_timer, Current.Settings.DefaultServer.HeaderTimeoutMs);
+            bool received = await FillAsync().ConfigureAwait(false);
+            if (!TimerWheel.Cancel(_timer) || !received)
+            {
+                return false;
+            }
+        }
+    }
+
+    private async ValueTask ServeHttp2Async()
+    {
+        while (_end - _start < Http2Defaults.Preface.Length)
+        {
+            // Only after TLS: without it the preface was how HTTP/2 was recognised.
+            _endpoint.Timers.Schedule(_timer, Current.Settings.DefaultServer.HeaderTimeoutMs);
+            bool received = await FillAsync().ConfigureAwait(false);
+            if (!TimerWheel.Cancel(_timer) || !received)
+            {
+                return;
+            }
+        }
+
+        if (!_input.Span[_start.._end].StartsWith(Http2Defaults.Preface))
+        {
+            _endpoint.Log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {_transport.Client} chose HTTP/2 and did not begin with its preface");
+            return;
+        }
+
+        var session = new Http2Session(_endpoint, Current, _transport, Id, _preface);
+        _http2 = session;
+        Interlocked.MemoryBarrier();
+        if (IsClosing || !ReferenceEquals(_endpoint.Current, Current))
+        {
+            // The settings changed while nobody could tell the session.
+            session.CloseWhenIdle();
+        }
+
+        BufferLease input = _input;
+        _input = default;
+        await session.RunAsync(input, _start + Http2Defaults.Preface.Length, _end).ConfigureAwait(false);
     }
 
     // --- Settings ---

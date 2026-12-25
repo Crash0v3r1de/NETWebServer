@@ -17,6 +17,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     private readonly MemoryLog _accessLog;
     private readonly HttpConfig _config;
     private readonly MemoryLog _errorLog = new(keep: true);
+    private readonly TestFeature _feature = new();
 
     public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false, string listenOptions = "")
     {
@@ -31,7 +32,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 server { listen 127.0.0.1:0{{(ssl ? " ssl default_server" : "")}}{{listenOptions}}; {{serverSettings.Replace("DIR", _directory.Replace('\\', '/'), StringComparison.Ordinal)}} location = /hello { return 200 "Hello, World!"; } }
             }
             """);
-        IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [new TestFeature()]];
+        IHttpFeature[] features = [new RewriteFeature(), .. extra ?? [_feature]];
         ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
         var problems = new List<ConfigProblem>(result.Errors);
         LogChannel access = _logs.Open(_accessLog, LogOverflow.Wait, immediate: true);
@@ -66,6 +67,9 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     public Http1Endpoint Endpoint { get; }
 
     public Listener? Listener { get; }
+
+    /// <summary>How often the handler for "/slow" has started.</summary>
+    public int SlowRequests => _feature.SlowRequests;
 
     public string AccessLog => _accessLog.Text;
 
@@ -219,6 +223,10 @@ internal sealed class TestFeature : IHttpFeature, IPhaseHandler
 {
     private static readonly byte[] Large = [.. Enumerable.Range(0, 3_000_000).Select(i => (byte)('a' + i % 26))];
 
+    private int _slowRequests;
+
+    public int SlowRequests => Volatile.Read(ref _slowRequests);
+
     public IReadOnlyList<DirectiveSpec> Directives => [];
 
     public void Inherit(ConfigScope root)
@@ -275,6 +283,7 @@ internal sealed class TestFeature : IHttpFeature, IPhaseHandler
                 throw new HttpFailure(503, "test");
 
             case "/slow":
+                Interlocked.Increment(ref _slowRequests);
                 await Task.Delay(500);
                 exchange.SetResponse(200, default, "slow"u8.ToArray());
                 return PhaseResult.Done;

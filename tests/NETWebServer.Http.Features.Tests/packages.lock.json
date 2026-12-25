@@ -201,6 +201,7 @@
           "NETWebServer.Net.Tls": "[0.1.0, )",
           "NETWebServer.Platform": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )",
+          "NETWebServer.Protocols.Http2": "[0.1.0, )",
           "NETWebServer.Protocols.Preface": "[0.1.0, )"
         }
       },
@@ -244,6 +245,12 @@
         }
       },
       "netwebserver.protocols.http1": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )"
+        }
+      },
+      "netwebserver.protocols.http2": {
         "type": "Project",
         "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"

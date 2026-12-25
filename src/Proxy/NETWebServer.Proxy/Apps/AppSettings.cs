@@ -23,7 +23,7 @@ internal sealed class AppSettings
     public CgiProtocol? Protocol { get; init; }
 
     /// <summary>Makes the response look like that of a CGI program. Always the same object for one protocol.</summary>
-    public required Func<Transport, Translator> Wrap { get; init; }
+    public required Func<Transport, BufferPool, Translator> Wrap { get; init; }
 
     public AppParameter[] Parameters { get; init; } = [];
 

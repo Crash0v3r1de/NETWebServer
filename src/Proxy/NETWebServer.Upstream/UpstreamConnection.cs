@@ -56,7 +56,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     private readonly string _tlsName;
     private readonly Transport _transport;
     private readonly TimerNode _timer;
-    private readonly Func<Transport, Translator>? _wrap;
+    private readonly Func<Transport, BufferPool, Translator>? _wrap;
     private readonly Http1ResponseParser _parser = new(MaxHeaders);
     private readonly long _openedAt = Environment.TickCount64;
     private volatile bool _idle;
@@ -74,14 +74,14 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     private ResponseBody _body;
     private long _remaining;
 
-    private UpstreamConnection(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, Transport transport, Func<Transport, Translator>? wrap)
+    private UpstreamConnection(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, Transport transport, Func<Transport, BufferPool, Translator>? wrap)
     {
         Peer = peer;
         _services = services;
         _tls = tls;
         _tlsName = tlsName;
         _wrap = wrap;
-        Translator = wrap?.Invoke(transport);
+        Translator = wrap?.Invoke(transport, services.Buffers);
         _transport = Translator ?? transport;
         _timer = new TimerNode(this);
     }
@@ -124,7 +124,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         && _requests < Peer.Group.Settings.RequestsPerConnection
         && Environment.TickCount64 - _openedAt < Peer.Group.Settings.MaxAge.TotalMilliseconds;
 
-    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap, EndPoint? address = null)
+    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap, EndPoint? address = null)
     {
         if (!services.Budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
         {
@@ -295,7 +295,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         Problem = _late ? Problem : UpstreamProblem.None;
         for (int interim = 0; interim <= MaxInterim; interim++)
         {
-            _parser.Reset(isCgi: Translator is not null);
+            _parser.Reset(isCgi: Translator is { IsCgi: true });
             ParseStatus status;
             while ((status = _parser.Parse(_input.IsEmpty ? default : _input.Span[_start.._end], maxHeadBytes)) == ParseStatus.NeedMore)
             {
@@ -408,7 +408,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
     // --- Waiting for the next request ---
 
-    internal bool Fits(TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap) => wrap == _wrap && ReferenceEquals(tls, _tls) && (tls is null || tlsName == _tlsName);
+    internal bool Fits(TlsClient? tls, string tlsName, Func<Transport, BufferPool, Translator>? wrap) => wrap == _wrap && ReferenceEquals(tls, _tls) && (tls is null || tlsName == _tlsName);
 
     internal void Sleep()
     {
@@ -439,7 +439,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         BytesReceived = 0;
         BytesSent = 0;
         _body = ResponseBody.None;
-        _parser.Reset(isCgi: Translator is not null);
+        _parser.Reset(isCgi: Translator is { IsCgi: true });
     }
 
     // --- Details ---

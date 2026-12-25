@@ -75,6 +75,9 @@ internal sealed class ListenerState
         Exchanges = previous?.Settings.DefaultServer.MaxHeaders == maxHeaders
             ? previous.Exchanges
             : new ObjectPool<Http1Exchange>(() => new Http1Exchange(maxHeaders));
+        Http2Exchanges = previous?.Settings.DefaultServer.MaxHeaders == maxHeaders
+            ? previous.Http2Exchanges
+            : new ObjectPool<Http2Exchange>(() => new Http2Exchange(maxHeaders));
     }
 
     public HttpListenerSettings Settings { get; }
@@ -83,6 +86,8 @@ internal sealed class ListenerState
     public TlsEndpoint? Tls { get; }
 
     public ObjectPool<Http1Exchange> Exchanges { get; }
+
+    public ObjectPool<Http2Exchange> Http2Exchanges { get; }
 }
 
 /// <summary>The Date header, formatted at most once per second.</summary>

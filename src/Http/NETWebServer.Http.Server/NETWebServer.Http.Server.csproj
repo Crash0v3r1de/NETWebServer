@@ -5,6 +5,7 @@
     <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
     <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
     <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
     <ProjectReference Include="../NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../NETWebServer.Http/NETWebServer.Http.csproj" />

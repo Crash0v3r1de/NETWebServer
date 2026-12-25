@@ -43,6 +43,9 @@ public sealed class TlsTransport : SecureTransport
 
     public TlsCipherSuite CipherSuite { get; private set; }
 
+    /// <summary>Whether the client chose HTTP/2 in the handshake.</summary>
+    public bool IsHttp2 { get; private set; }
+
     /// <summary>The client's certificate. Whether it is valid is a separate question.</summary>
     public X509Certificate2? ClientCertificate { get; private set; }
 
@@ -71,6 +74,7 @@ public sealed class TlsTransport : SecureTransport
             await Ssl.AuthenticateAsServerAsync(SelectAsync, this, CancellationToken.None).ConfigureAwait(false);
             Protocol = Ssl.SslProtocol;
             CipherSuite = Ssl.NegotiatedCipherSuite;
+            IsHttp2 = Ssl.NegotiatedApplicationProtocol == SslApplicationProtocol.Http2;
             if (Server.Verification != ClientVerification.Off)
             {
                 ClientCertificate = Ssl.RemoteCertificate as X509Certificate2;
