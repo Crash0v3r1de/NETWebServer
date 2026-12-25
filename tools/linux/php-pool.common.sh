@@ -1,12 +1,17 @@
 # shellcheck shell=bash
 # Functions that the scripts for PHP pools share. Not meant to be run by itself.
 
+# "su" without "-" leaves these out on Debian.
+PATH=$PATH:/usr/sbin:/sbin
+
 # shellcheck disable=SC2034 # The scripts that read this file use them.
 {
     config_dir=/etc/netwebserver
     pool_config_dir=$config_dir/php
     program_dir=/usr/local/lib/netwebserver
     unit_dir=/etc/systemd/system
+    # In a .deb or .rpm this says yes: the package brings the program and the unit, and updates them.
+    packaged=no
     data_parent=/var/lib/netwebserver-php
     web_user=netwebserver
     dry=${dry:-no

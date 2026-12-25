@@ -65,7 +65,7 @@ elif [[ $user == "$own_user" ]]; then
     echo "Kept: $data_parent/$name and the account $own_user, which owns it. --remove-data deletes them."
 fi
 
-if [[ -z $(find "$pool_config_dir" -name '*.conf' -print -quit 2>/dev/null) ]]; then
+if [[ $packaged == no && -z $(find "$pool_config_dir" -name '*.conf' -print -quit 2>/dev/null) ]]; then
     run rm -f "$unit_dir/netwebserver-php@.service" "$program_dir/netwebserver-php-host"
 fi
 run systemctl daemon-reload

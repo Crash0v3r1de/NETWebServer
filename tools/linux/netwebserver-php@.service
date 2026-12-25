@@ -1,4 +1,4 @@
-# PHP for one pool of NETWebServer. new-php-pool.sh puts this file in /etc/systemd/system, and what
+# PHP for one pool of NETWebServer. new-php-pool.sh sets a pool up, and puts what
 # differs between pools in /etc/systemd/system/netwebserver-php@NAME.service.d/pool.conf.
 [Unit]
 Description=PHP for NETWebServer, pool %i

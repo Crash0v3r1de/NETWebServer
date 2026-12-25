@@ -1,4 +1,4 @@
-# NETWebServer under systemd. install.sh puts this file in /etc/systemd/system.
+# NETWebServer under systemd. Put changes into another file, with "systemctl edit netwebserver".
 [Unit]
 Description=NETWebServer web server
 Wants=network-online.target

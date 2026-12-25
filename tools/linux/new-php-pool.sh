@@ -63,6 +63,7 @@ done
 . "$here/php-pool.common.sh"
 # shellcheck source=tools/linux/selinux.common.sh
 . "$here/selinux.common.sh"
+[[ $packaged == no ]] || program="$program_dir/netwebserver-php-host"
 
 # --- Checks. Nothing is changed before all of them have passed. ---
 
@@ -235,7 +236,9 @@ undo+=(put_back_files)
 } | write_file "$conf" 0640 "$group"
 
 echo "== Service $service"
-write_file "$unit_dir/netwebserver-php@.service" 0644 root <"$here/netwebserver-php@.service"
+if [[ $packaged == no ]]; then
+    write_file "$unit_dir/netwebserver-php@.service" 0644 root <"$here/netwebserver-php@.service"
+fi
 run install -d -o root -g root -m 0755 "$drop_in"
 {
     echo '# Made by tools/linux/new-php-pool.sh, which overwrites it. Put your own changes into another file.'

@@ -95,6 +95,9 @@ if (-not $Program) {
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
     $root = Split-Path (Split-Path $PSScriptRoot)
     $Program = Join-Path $root "artifacts\windows\publish\NETWebServer.PhpHost\release_win-$arch\netwebserver-php-host.exe"
+    # The archive that tools\build\package.ps1 makes has the programs next to this script.
+    $packed = Join-Path $PSScriptRoot 'bin\netwebserver-php-host.exe'
+    if (Test-Path -LiteralPath $packed -PathType Leaf) { $Program = $packed }
 }
 if (-not (Test-Path -LiteralPath $Program -PathType Leaf)) {
     throw "The program was not found at $Program. Run tools\build\publish.ps1 first, or use -Program."

@@ -1,5 +1,8 @@
 # Used by the other scripts in this folder, not run by itself. They define "run".
 
+# "su" without "-" leaves these out on Debian.
+PATH=$PATH:/usr/sbin:/sbin
+
 # Files under /usr/local/lib count as libraries for SELinux. systemd would then keep the program in
 # its own domain, which may not read web pages. With the label of a program it gets the usual one.
 selinux_label_programs() {

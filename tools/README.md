@@ -14,10 +14,28 @@ Publish first: `tools/build/publish.sh`, or `tools\build\publish.ps1` on Windows
 |---|---|---|
 | Show only | `tools/linux/install.sh --dry-run` | `tools\windows\install.ps1 -WhatIf` |
 | Install and start | `sudo tools/linux/install.sh --start` | `tools\windows\install.ps1 -Start` |
-| Open ports in the firewall | not done | add `-FirewallPorts 80,443` |
+| Open ports in the firewall | not done | add `-FirewallPorts 80,443`, and `-FirewallUdpPorts 443` for HTTP/3 |
 | Reload | `systemctl reload netwebserver` | `netwebserver -s reload -p C:\ProgramData\NETWebServer` |
 | Remove | `sudo tools/linux/uninstall.sh` | `tools\windows\uninstall.ps1` |
 | Remove with configuration and logs | add `--remove-data` | add `-RemoveData` |
+
+## Packages
+
+| | Make it | Install |
+|---|---|---|
+| Debian, Ubuntu | `tools/build/package.sh deb` | `apt install ./netwebserver_0.1.0_amd64.deb` |
+| Fedora and relatives | `tools/build/package.sh rpm` (needs `rpm-build`) | `dnf install ./netwebserver-0.1.0-1.x86_64.rpm` |
+| Windows | `tools\build\package.ps1` | Unpack the zip, then `install.ps1 -Start` as administrator |
+
+They contain what `publish` made, and go to `artifacts/packages`. They are not signed.
+
+- **Same accounts and permissions as below.** Only the program is elsewhere on Linux: in `/usr/libexec/netwebserver`, with a link in `/usr/bin`. The scripts for PHP pools are in `/usr/libexec/netwebserver/tools`.
+- **The service is not started by the installation:** `systemctl enable --now netwebserver`.
+- **An update restarts the server if it runs,** after checking that the new version accepts the configuration. If not, the old one keeps running. Your changes to the configuration are kept.
+- **Removing** keeps configuration, logs and web pages. `apt purge` deletes the first two and the account. PHP pools must be removed first.
+- **HTTP/3 on Linux** needs `libmsquic`, which the packages recommend but do not require. It comes from Microsoft's package source, which `docs/http3.md` explains.
+- **Build on the oldest Linux that you support.** The programs do not run with an older C library than the one they were built with.
+- A server from `install.sh` must be removed with `uninstall.sh` before a package is installed. The configuration stays.
 
 ## PHP pools
 
