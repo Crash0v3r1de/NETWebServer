@@ -62,11 +62,23 @@ Three clean runs alone would prove little for such a rare fault. What counts is 
 
 About 4 to 5 % fewer requests per second and slower worst answers, for less memory and mostly less processor time. The load program used the same processors, so the figures only compare the two pools.
 
-On Windows Server 2019 with 2 processors, eight runs per pool of 20 seconds with 2,000 clients opening and closing connections: at most 28 MB with the Windows pool, 22 MB with the .NET pool, and no failure in either. The fault needs many processors to show.
+## The flood of connections, before and after
+
+2,000 clients that open and close connections as fast as they can, against `netwebserver` on Windows Server 2019. Client and server ran on the same machine. The two programs took turns.
+
+| | Windows pool | .NET pool |
+|---|---|---|
+| 8 processors, 2 machines, 8 runs of 30 seconds on each: **server crashed** | **1 of 16** | **0 of 16** |
+| Successful answers | about 5,800 per second | about 5,600 per second |
+| Private memory, highest | 44 MB | 23 MB |
+| Handles, highest | 2,093 | 907 |
+| 2 processors, 8 runs of 20 seconds: server crashed | 0 of 8 | 0 of 8 |
+
+The crash on 8 processors ended the whole server, as it did when the fault was found. The small program without our code did not fail there in six runs of 40 seconds, so the fault is rare on 8 processors. Sixteen clean runs do not prove much alone. Together with the cause above they confirm the change.
 
 ## Not tested
 
-- The flood of connections was not repeated on many processors with the new setting.
+- The flood with the new setting on more than 8 processors.
 - arm64.
 
 ## When to look again
