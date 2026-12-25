@@ -34,6 +34,9 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     private readonly RequestPipeline _pipeline;
     private readonly ConnectionTable _connections;
     private readonly ProcessMetrics _metrics;
+
+    /// <summary>The chain that each certificate was first used with.</summary>
+    private readonly Dictionary<string, string> _chains = [];
     private readonly ServiceNotifier _service;
     private readonly List<Front> _fronts = [];
 
@@ -264,6 +267,24 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         return problem;
     }
 
+    /// <summary>Windows keeps the first chain of a certificate until the process ends. A renewed certificate is another one.</summary>
+    private void CheckChains(IEnumerable<CertificateInUse> certificates)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        foreach (CertificateInUse certificate in certificates)
+        {
+            if (!_chains.TryAdd(certificate.Id, certificate.ChainId) && _chains[certificate.Id] != certificate.ChainId)
+            {
+                _log.Write(LogLevel.Warning, LogEvent.CertificateChainKept,
+                    $"the intermediate certificates for \"{certificate.Subject}\" changed; Windows may send the earlier ones until the server is restarted");
+            }
+        }
+    }
+
     /// <summary>
     /// Puts a configuration into use. First comes everything that can fail, without touching what
     /// runs now, and then the change itself, which cannot. Returns the reason if it failed.
@@ -335,6 +356,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             _log.Write(LogLevel.Warning, LogEvent.ConfigurationWarning, warning.ToString());
         }
 
+        CheckChains([.. http?.Certificates ?? [], .. stream?.Certificates ?? []]);
         logs.Commit(_log);
         _budget.Limit = config.Main.MemoryBudget!.Value;
         _connections.SetLimits(

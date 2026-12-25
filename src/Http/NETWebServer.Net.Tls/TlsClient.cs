@@ -34,6 +34,9 @@ public sealed record TlsClientSettings
     public string? CertificateFile { get; init; }
 
     public string? KeyFile { get; init; }
+
+    /// <summary>A file with passwords for the key, one on each line, or null.</summary>
+    public string? PasswordFile { get; init; }
 }
 
 /// <summary>Certificates and rules for connecting to other servers, ready for handshakes.</summary>
@@ -142,7 +145,7 @@ public sealed class TlsClient : IDisposable
         X509Certificate2Collection chain = PemFiles.ReadCertificates(file);
         X509Certificate2 leaf = chain[0];
         chain.RemoveAt(0);
-        _certificate = PemFiles.AddKey(leaf, file, keyFile);
+        _certificate = PemFiles.AddKey(leaf, file, keyFile, _settings.PasswordFile);
         leaf.Dispose();
         PemFiles.RemoveRoots(chain);
         try

@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using NETWebServer.Core;
@@ -282,6 +283,113 @@ public sealed class TlsTests : IDisposable
         Assert.Contains("cannot read", Problem("good", "missing"), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("ec", "pkcs8")]
+    [InlineData("rsa", "pkcs8")]
+    [InlineData("rsa", "plain")]
+    [InlineData("ec", "plain")]
+    [InlineData("rsa", "one file")]
+    [InlineData("rsa", "AES-256-CBC")]
+    [InlineData("ec", "AES-128-CBC")]
+    [InlineData("rsa", "DES-EDE3-CBC")]
+    public async Task Every_usual_form_of_a_key_is_read(string kind, string form)
+    {
+        using X509Certificate2 certificate = Certificates.Issue(_authority, "one.example", rsaBits: kind == "rsa" ? 2048 : 0);
+        string directives = _files.Write("one", certificate, _authority);
+        using RSA? rsa = certificate.GetRSAPrivateKey();
+        using ECDsa? ec = certificate.GetECDsaPrivateKey();
+        string file = _files.Root + "/one.key";
+        string old = rsa?.ExportRSAPrivateKeyPem() ?? "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n" + ec!.ExportECPrivateKeyPem();
+        switch (form)
+        {
+            case "pkcs8":
+                File.WriteAllText(file, ((AsymmetricAlgorithm?)rsa ?? ec!).ExportEncryptedPkcs8PrivateKeyPem("right wörd", new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048)));
+                break;
+            case "plain":
+                File.WriteAllText(file, "\uFEFF" + old.ReplaceLineEndings("\r\n"));
+                break;
+            case "one file":
+                File.AppendAllText(file, "\n" + File.ReadAllText(_files.Root + "/one.pem"));
+                File.Copy(file, _files.Root + "/one.pem", overwrite: true);
+                directives = directives.Replace("one.key", "one.pem", StringComparison.Ordinal);
+                break;
+            default:
+                File.WriteAllText(file, Certificates.ProtectAsOldOpenSsl(old, form, "right wörd"));
+                break;
+        }
+
+        _files.WriteSecret("passwords", "wrong\r\n\r\nright wörd\r\n");
+        await using TestServer server = Start($"ssl_password_file {_files.Root}/passwords;", certificate: directives);
+        using SslStream stream = await Connect(server, "one.example");
+        Assert.Equal("one.example", NameOf(stream));
+    }
+
+    [Fact]
+    public async Task Clients_get_the_chain_from_the_certificate_file_and_nothing_from_the_trusted_one()
+    {
+        using X509Certificate2 middle = Certificates.Authority("Test middle " + Guid.NewGuid().ToString("N"), _authority);
+        _files.Write("ca", _authority);
+        _files.Write("middle", middle);
+        try
+        {
+            foreach (bool isChainGiven in (bool[])[false, true])
+            {
+                using X509Certificate2 certificate = Certificates.Issue(middle, "one.example");
+                string directives = isChainGiven ? _files.Write("one", certificate, middle, _authority) : _files.Write("one", certificate);
+                await using TestServer server = Start($"ssl_trusted_certificate {_files.Root}/{(isChainGiven ? "ca" : "middle")}.pem;", certificate: directives);
+                List<string> sent = [];
+                using SslStream stream = await Connect(server, "one.example", o => o.RemoteCertificateValidationCallback = (_, _, chain, _) =>
+                {
+                    sent.AddRange(chain!.ChainPolicy.ExtraStore.Select(c => c.Thumbprint));
+                    return true;
+                });
+                Assert.True(isChainGiven == sent.Contains(middle.Thumbprint), $"{isChainGiven}: {sent.Count} sent");
+            }
+        }
+        finally
+        {
+            Certificates.Forget(middle);
+        }
+    }
+
+    [Theory]
+    [InlineData("ssl_trusted_certificate ROOT/ca.pem;", true)]
+    [InlineData("ssl_client_certificate ROOT/other.pem; ssl_trusted_certificate ROOT/ca.pem;", true)]
+    [InlineData("ssl_client_certificate ROOT/other.pem;", false)]
+    public async Task Trusted_certificates_can_check_clients(string settings, bool isGood)
+    {
+        using X509Certificate2 other = Certificates.Authority("Other CA");
+        _files.Write("ca", _authority);
+        _files.Write("other", other);
+        using X509Certificate2 issued = Certificates.Issue(_authority, "client", client: true);
+        using X509Certificate2 own = Certificates.Usable(issued);
+        await using TestServer server = Start("ssl_verify_client on; " + settings.Replace("ROOT", _files.Root, StringComparison.Ordinal));
+        using SslStream stream = await Connect(server, "one.example", o => o.LocalCertificateSelectionCallback = (_, _, _, _, _) => own);
+        Assert.Equal(isGood ? "200" : "400", (await Get(stream, "one.example"))[9..12]);
+    }
+
+    [Fact]
+    public void A_wrong_password_is_explained_without_showing_it()
+    {
+        using X509Certificate2 certificate = Certificates.Issue(_authority, "one", rsaBits: 2048);
+        using RSA rsa = certificate.GetRSAPrivateKey()!;
+        _files.Write("one", certificate);
+        _files.WriteSecret("passwords", "wrong");
+        foreach (string key in (string[])[
+            rsa.ExportEncryptedPkcs8PrivateKeyPem("right", new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 2048)),
+            Certificates.ProtectAsOldOpenSsl(rsa.ExportRSAPrivateKeyPem(), "AES-256-CBC", "right"),
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n"])
+        {
+            _files.WriteSecret("one.key", key);
+            string message = Assert.Throws<TlsConfigurationException>(() => TlsServer.Create(new TlsServerSettings
+            {
+                CertificateFile = _files.Root + "/one.pem", KeyFile = _files.Root + "/one.key", PasswordFile = _files.Root + "/passwords",
+            })).Message;
+            Assert.Contains("no password in", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("wrong", message, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void A_key_that_everybody_can_read_is_refused()
     {
@@ -302,6 +410,8 @@ public sealed class TlsTests : IDisposable
     [InlineData("ssl_verify_client maybe;")]
     [InlineData("ssl_verify_depth 0;")]
     [InlineData("ssl_client_certificate missing.pem; ssl_verify_client on;")]
+    [InlineData("ssl_trusted_certificate missing.pem;")]
+    [InlineData("ssl_password_file missing;")]
     public void Mistakes_are_found_when_the_configuration_loads(string settings) =>
         Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Start(settings));
 }

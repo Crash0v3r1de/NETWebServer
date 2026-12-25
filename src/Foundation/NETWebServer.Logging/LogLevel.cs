@@ -70,6 +70,7 @@ public enum LogEvent
     ConnectionTimeout = 2021,
     HandshakeFailed = 2030,
     CertificateExpires = 2031,
+    CertificateChainKept = 2032,
 
     // 3000: requests
     RequestRejected = 3000,

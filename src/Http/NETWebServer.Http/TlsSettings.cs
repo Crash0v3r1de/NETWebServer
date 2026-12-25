@@ -10,7 +10,9 @@ public sealed class TlsSettings : IConfigSettings
 {
     private string? _certificate;
     private string? _key;
+    private string? _passwords;
     private string? _authorities;
+    private string? _trusted;
     private SslProtocols? _protocols;
     private ClientVerification? _verification;
     private int? _depth;
@@ -20,11 +22,13 @@ public sealed class TlsSettings : IConfigSettings
     /// <summary>The directives for the given blocks.</summary>
     public static IReadOnlyList<DirectiveSpec> DirectivesFor(params string[] contexts) =>
     [
-        new("ssl_certificate", contexts, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
-        new("ssl_certificate_key", contexts, 1, 1, SetKey),
+        new("ssl_certificate", contexts, 1, 1, c => Of(c)._certificate = CertificatePath(c)),
+        new("ssl_certificate_key", contexts, 1, 1, c => Of(c)._key = KeyPath(c)),
+        new("ssl_password_file", contexts, 1, 1, c => Of(c)._passwords = PasswordPath(c)),
         new("ssl_protocols", contexts, 1, 6, SetProtocols),
         new("ssl_verify_client", contexts, 1, 1, SetVerification),
         new("ssl_client_certificate", contexts, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
+        new("ssl_trusted_certificate", contexts, 1, 1, c => Of(c)._trusted = c.Document.ResolveConfigPath(c.Arg(0))),
         new("ssl_verify_depth", contexts, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
         new("ssl_session_tickets", contexts, 1, 1, c => Of(c)._resume = c.Flag(0)),
         new("ssl_reject_handshake", contexts, 1, 1, c => Of(c)._reject = c.Flag(0)),
@@ -35,7 +39,9 @@ public sealed class TlsSettings : IConfigSettings
         var from = (TlsSettings?)outer;
         _certificate ??= from?._certificate;
         _key ??= from?._key;
+        _passwords ??= from?._passwords;
         _authorities ??= from?._authorities;
+        _trusted ??= from?._trusted;
         _protocols ??= from?._protocols ?? DefaultProtocols;
         _verification ??= from?._verification ?? ClientVerification.Off;
         _depth ??= from?._depth ?? 1;
@@ -68,6 +74,7 @@ public sealed class TlsSettings : IConfigSettings
             {
                 CertificateFile = _certificate ?? "",
                 KeyFile = _key ?? "",
+                PasswordFile = _passwords,
                 Protocols = _protocols!.Value,
                 AllowResume = _resume!.Value,
                 ApplicationProtocols = protocols,
@@ -75,6 +82,7 @@ public sealed class TlsSettings : IConfigSettings
                 RejectHandshake = _reject!.Value,
                 Verification = _verification!.Value,
                 ClientAuthorityFile = _authorities,
+                TrustedAuthorityFile = _trusted,
                 VerificationDepth = _depth!.Value,
             });
         }
@@ -90,17 +98,45 @@ public sealed class TlsSettings : IConfigSettings
 
     private static TlsSettings Of(DirectiveContext context) => context.Scope.Get<TlsSettings>();
 
-    private static void SetKey(DirectiveContext context) => Of(context)._key = KeyPath(context);
+    /// <summary>Reads the path of a certificate.</summary>
+    public static string CertificatePath(DirectiveContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        CheckIsPath(context);
+        return context.Document.ResolveConfigPath(context.Arg(0));
+    }
+
+    /// <summary>Reads the path of a file with passwords for private keys, and reports it if others can read the file.</summary>
+    public static string PasswordPath(DirectiveContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return KeyPath(context, context.Document.ResolveConfigPath(context.Arg(0)), "password file");
+    }
+
+    /// <summary>nginx also takes these forms. Without this the error would be about a missing file.</summary>
+    private static void CheckIsPath(DirectiveContext context)
+    {
+        string value = context.Arg(0);
+        if (value.Contains('$', StringComparison.Ordinal))
+        {
+            context.Error(0, $"\"{context.Directive.Name}\" cannot contain variables; name one file for each server");
+        }
+        else if (value.StartsWith("data:", StringComparison.Ordinal) || value.StartsWith("engine:", StringComparison.Ordinal) || value.StartsWith("store:", StringComparison.Ordinal))
+        {
+            context.Error(0, $"\"{context.Directive.Name}\" must name a PEM file; \"{value[..(value.IndexOf(':', StringComparison.Ordinal) + 1)]}\" is not supported");
+        }
+    }
 
     /// <summary>Reads the path of a private key, and reports it if others can read the file.</summary>
     public static string KeyPath(DirectiveContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        CheckIsPath(context);
         return KeyPath(context, context.Document.ResolveConfigPath(context.Arg(0)));
     }
 
     /// <summary>Checks a file with a secret, and reports it if others can read it. Returns the path.</summary>
-    public static string KeyPath(DirectiveContext context, string path)
+    public static string KeyPath(DirectiveContext context, string path, string kind = "private key")
     {
         ArgumentNullException.ThrowIfNull(context);
         try
@@ -108,10 +144,10 @@ public sealed class TlsSettings : IConfigSettings
             switch (KeyFile.ExposureOf(path))
             {
                 case KeyExposure.Everyone:
-                    context.Error(0, $"every account can read the private key \"{path}\"; let only the server and administrators read it");
+                    context.Error(0, $"every account can read the {kind} \"{path}\"; let only the server and administrators read it");
                     break;
                 case KeyExposure.LocalUsers:
-                    context.Warn($"all users of this computer can read the private key \"{path}\"; let only the server and administrators read it");
+                    context.Warn($"all users of this computer can read the {kind} \"{path}\"; let only the server and administrators read it");
                     break;
             }
         }

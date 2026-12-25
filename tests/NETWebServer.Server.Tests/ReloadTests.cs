@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using NETWebServer.Http.Features.Tests;
@@ -37,6 +39,50 @@ public class ReloadTests(ITestOutputHelper output)
         finally
         {
             Directory.Delete(prefix, true);
+        }
+    }
+
+    [Fact]
+    public async Task A_chain_that_is_added_later_is_sent_after_a_reload_or_a_warning_is_logged()
+    {
+        using var certificates = new Certificates();
+        using X509Certificate2 authority = Certificates.Authority("Chain CA");
+        using X509Certificate2 middle = Certificates.Authority("Chain middle " + Guid.NewGuid().ToString("N"), authority);
+        using X509Certificate2 own = Certificates.Issue(middle, "one.test");
+        string Config(string certificate) => $"http {{ server {{ listen 127.0.0.1:0 ssl; {certificate} return 200; }} }}";
+        async Task<bool> IsChainSentAsync(int port)
+        {
+            bool found = false;
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, port, TestContext.Current.CancellationToken);
+            await using var stream = new SslStream(client.GetStream(), false, (_, _, chain, _) =>
+            {
+                found = chain!.ChainPolicy.ExtraStore.Any(c => c.Thumbprint == middle.Thumbprint);
+                return true;
+            });
+            await stream.AuthenticateAsClientAsync("one.test");
+            return found;
+        }
+
+        try
+        {
+            using var server = new RunningServer(Config(certificates.Write("one", own)));
+            Assert.False(await IsChainSentAsync(server.Port(0)));
+            server.Configure(Config(certificates.Write("one", own, middle)));
+            (int code, _, string error) = server.Signal("reload");
+            Assert.True(code == 0, error);
+            if (OperatingSystem.IsWindows())
+            {
+                server.Wait(() => server.ErrorLog.Contains("until the server is restarted", StringComparison.Ordinal), "no warning");
+            }
+            else
+            {
+                Assert.True(await IsChainSentAsync(server.Port(0)));
+            }
+        }
+        finally
+        {
+            Certificates.Forget(middle);
         }
     }
 

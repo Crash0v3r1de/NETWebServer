@@ -66,6 +66,7 @@ internal partial class ProxyConfig : IConfigSettings
 
     private string? _certificate;
     private string? _key;
+    private string? _passwords;
     private string? _authorities;
     private bool? _verify;
     private int? _depth;
@@ -131,8 +132,9 @@ internal partial class ProxyConfig : IConfigSettings
     /// <summary>For protocols that can run over TLS.</summary>
     protected static IEnumerable<DirectiveSpec> Tls(string prefix) =>
     [
-        new(prefix + "ssl_certificate", All, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
+        new(prefix + "ssl_certificate", All, 1, 1, c => Of(c)._certificate = TlsSettings.CertificatePath(c)),
         new(prefix + "ssl_certificate_key", All, 1, 1, c => Of(c)._key = TlsSettings.KeyPath(c)),
+        new(prefix + "ssl_password_file", All, 1, 1, c => Of(c)._passwords = TlsSettings.PasswordPath(c)),
         new(prefix + "ssl_trusted_certificate", All, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
         new(prefix + "ssl_verify", All, 1, 1, c => Of(c)._verify = ReadVerify(c)),
         new(prefix + "ssl_verify_depth", All, 1, 1, c => Of(c)._depth = (int)c.Number(0, 0, 10)),
@@ -188,6 +190,7 @@ internal partial class ProxyConfig : IConfigSettings
         _triesTimeout ??= from?._triesTimeout ?? TimeSpan.Zero;
         _certificate ??= from?._certificate;
         _key ??= from?._key;
+        _passwords ??= from?._passwords;
         _authorities ??= from?._authorities;
         _verify ??= from?._verify ?? true;
         _depth ??= from?._depth ?? 5;
@@ -299,6 +302,7 @@ internal partial class ProxyConfig : IConfigSettings
                 AllowResume = _resume!.Value,
                 CertificateFile = _certificate,
                 KeyFile = _key,
+                PasswordFile = _passwords,
                 Http2 = http2 ?? _http2!.Value,
             });
         }

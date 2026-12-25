@@ -15,12 +15,18 @@ internal sealed class Certificates : IDisposable
 
     public string Root { get; }
 
-    public static X509Certificate2 Authority(string name)
+    public static X509Certificate2 Authority(string name, X509Certificate2? parent = null)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        if (parent is not null)
+        {
+            using X509Certificate2 bare = request.Create(parent, DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(99), RandomNumberGenerator.GetBytes(8));
+            return bare.CopyWithPrivateKey(key);
+        }
+
         return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(100));
     }
 
@@ -53,6 +59,48 @@ internal sealed class Certificates : IDisposable
         }
 
         return $"ssl_certificate {Root}/{file}.pem; ssl_certificate_key {Root}/{file}.key;";
+    }
+
+    /// <summary>Writes a file that only this account can read.</summary>
+    public void WriteSecret(string file, string content)
+    {
+        string path = Path.Combine(_folder, file);
+        File.WriteAllText(path, content);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    /// <summary>What "openssl rsa -aes256 -traditional" does with a key.</summary>
+    public static string ProtectAsOldOpenSsl(string pem, string method, string password)
+    {
+#pragma warning disable CA5350, CA5351 // The old form of the file needs these.
+        using SymmetricAlgorithm cipher = method == "DES-EDE3-CBC" ? TripleDES.Create() : Aes.Create();
+        cipher.KeySize = method switch { "AES-128-CBC" => 128, "AES-256-CBC" => 256, _ => 192 };
+        cipher.GenerateIV();
+        byte[] end = [.. System.Text.Encoding.UTF8.GetBytes(password), .. cipher.IV[..8]];
+        byte[] first = MD5.HashData(end);
+        cipher.Key = ((byte[])[.. first, .. MD5.HashData([.. first, .. end])])[..(cipher.KeySize / 8)];
+#pragma warning restore CA5350, CA5351
+        // An "EC PARAMETERS" block may come first.
+        int start = pem.LastIndexOf("-----BEGIN ", StringComparison.Ordinal);
+        PemFields fields = PemEncoding.Find(pem.AsSpan(start));
+        string key = pem[start..];
+        string content = Convert.ToBase64String(cipher.EncryptCbc(Convert.FromBase64String(key[fields.Base64Data]), cipher.IV), Base64FormattingOptions.InsertLineBreaks);
+        string label = key[fields.Label];
+        return $"{pem[..start]}-----BEGIN {label}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: {method},{Convert.ToHexString(cipher.IV)}\n\n{content}\n-----END {label}-----\n";
+    }
+
+    /// <summary>.NET copies intermediate certificates to a store on Windows, where a test must not leave them.</summary>
+    public static void Forget(X509Certificate2 certificate)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+            store.Open(OpenFlags.ReadWrite);
+            store.Remove(certificate);
+        }
     }
 
     /// <summary>A form that Schannel can use as a client.</summary>

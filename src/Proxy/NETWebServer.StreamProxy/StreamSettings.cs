@@ -29,6 +29,7 @@ internal sealed class StreamSettings : IConfigSettings
 
     private string? _certificate;
     private string? _key;
+    private string? _passwords;
     private string? _authorities;
     private bool? _verify;
     private int? _depth;
@@ -62,8 +63,9 @@ internal sealed class StreamSettings : IConfigSettings
         new("proxy_next_upstream_tries", Both, 1, 1, c => Of(c).MaxTries = (int)c.Number(0, 0, 1000)),
         new("proxy_next_upstream_timeout", Both, 1, 1, c => Of(c).TriesTimeout = c.Time(0)),
         new("proxy_ssl", Both, 1, 1, c => Of(c).ServerTls = c.Flag(0)),
-        new("proxy_ssl_certificate", Both, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
+        new("proxy_ssl_certificate", Both, 1, 1, c => Of(c)._certificate = TlsSettings.CertificatePath(c)),
         new("proxy_ssl_certificate_key", Both, 1, 1, c => Of(c)._key = TlsSettings.KeyPath(c)),
+        new("proxy_ssl_password_file", Both, 1, 1, c => Of(c)._passwords = TlsSettings.PasswordPath(c)),
         new("proxy_ssl_trusted_certificate", Both, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
         new("proxy_ssl_verify", Both, 1, 1, c => Of(c)._verify = ProxyConfig.ReadVerify(c)),
         new("proxy_ssl_verify_depth", Both, 1, 1, c => Of(c)._depth = (int)c.Number(0, 0, 10)),
@@ -145,6 +147,7 @@ internal sealed class StreamSettings : IConfigSettings
         ServerTlsName ??= from?.ServerTlsName;
         _certificate ??= from?._certificate;
         _key ??= from?._key;
+        _passwords ??= from?._passwords;
         _authorities ??= from?._authorities;
         _verify ??= from?._verify ?? true;
         _depth ??= from?._depth ?? 5;
@@ -176,6 +179,7 @@ internal sealed class StreamSettings : IConfigSettings
         AllowResume = _resume!.Value,
         CertificateFile = _certificate,
         KeyFile = _key,
+        PasswordFile = _passwords,
         IsHttp = false,
     };
 

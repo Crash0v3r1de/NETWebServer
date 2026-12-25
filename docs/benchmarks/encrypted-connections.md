@@ -2,7 +2,7 @@
 
 Measured on 25 December 2026. The question was whether .NET's own `SslStream` (TLS) and `System.Net.Quic` (HTTP/3) are good enough for NETWebServer, or whether OpenSSL and MsQuic should be called directly.
 
-**Recommendation: keep .NET's classes.** A new encrypted connection costs 24 to 48 % more processor time than with nginx, and over HTTP/3 about the same. Browsers show no difference. Calling OpenSSL directly would save about 13 % on small requests and up to 17 KB for each waiting connection, and in exchange every fix of a security hole in that code would be ours to make. The project owner decides.
+**Decision (2026-12-25): .NET's classes are kept.** A new encrypted connection costs 24 to 48 % more processor time than with nginx, and over HTTP/3 about the same. Browsers show no difference. Calling OpenSSL directly would save about 13 % on small requests and up to 17 KB for each waiting connection, and in exchange every fix of a security hole in that code would be ours to make.
 
 | Target | Result | |
 |---|---|---|

@@ -29,7 +29,11 @@ public sealed record TlsServerSettings
     /// <summary>A PEM file with the certificate, followed by its intermediate certificates.</summary>
     public string CertificateFile { get; init; } = "";
 
+    /// <summary>A PEM file with the key. It may be the same file as the certificate.</summary>
     public string KeyFile { get; init; } = "";
+
+    /// <summary>A file with passwords for the key, one on each line, or null.</summary>
+    public string? PasswordFile { get; init; }
 
     public SslProtocols Protocols { get; init; } = SslProtocols.Tls12 | SslProtocols.Tls13;
 
@@ -49,6 +53,9 @@ public sealed record TlsServerSettings
 
     /// <summary>A PEM file with the authorities that may issue client certificates.</summary>
     public string? ClientAuthorityFile { get; init; }
+
+    /// <summary>A PEM file with more authorities to trust. Clients are never sent anything from it.</summary>
+    public string? TrustedAuthorityFile { get; init; }
 
     /// <summary>How many certificates may follow the client's own one, the authority included.</summary>
     public int VerificationDepth { get; init; } = 1;
@@ -79,6 +86,12 @@ public sealed class TlsServer : IDisposable
 
     /// <summary>The certificate's subject, for logs.</summary>
     public string Subject => _certificate?.Subject ?? "";
+
+    /// <summary>Identifies the certificate, or empty without one.</summary>
+    public string CertificateId => _certificate?.GetCertHashString(HashAlgorithmName.SHA256) ?? "";
+
+    /// <summary>Identifies the intermediate certificates that go with it.</summary>
+    public string ChainId { get; private set; } = "";
 
     internal int VerificationDepth { get; }
 
@@ -159,18 +172,24 @@ public sealed class TlsServer : IDisposable
         X509Certificate2Collection chain = PemFiles.ReadCertificates(settings.CertificateFile);
         X509Certificate2 leaf = chain[0];
         chain.RemoveAt(0);
-        _certificate = PemFiles.AddKey(leaf, settings.CertificateFile, settings.KeyFile);
+        _certificate = PemFiles.AddKey(leaf, settings.CertificateFile, settings.KeyFile, settings.PasswordFile);
         leaf.Dispose();
 
         PemFiles.RemoveRoots(chain);
+        ChainId = string.Join('/', chain.Select(c => c.GetCertHashString(HashAlgorithmName.SHA256)).Order(StringComparer.Ordinal));
 
-        if (settings.Verification != ClientVerification.Off)
+        // Read even if nobody is checked, so that a broken file is found at once, as in nginx.
+        foreach (string? file in (string?[])[settings.ClientAuthorityFile, settings.TrustedAuthorityFile])
         {
-            if (settings.ClientAuthorityFile is { } file)
+            if (file is not null)
             {
                 _authorities.AddRange(PemFiles.ReadCertificates(file));
             }
-            else if (settings.Verification != ClientVerification.OptionalNoCa)
+        }
+
+        if (settings.Verification != ClientVerification.Off)
+        {
+            if (_authorities.Count == 0 && settings.Verification != ClientVerification.OptionalNoCa)
             {
                 throw new TlsConfigurationException("client certificates are checked, but no authority is given");
             }

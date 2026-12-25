@@ -26,7 +26,7 @@ internal static class PemFiles
         return result.Count > 0 ? result : throw new TlsConfigurationException($"there is no certificate in \"{file}\"");
     }
 
-    public static X509Certificate2 AddKey(X509Certificate2 certificate, string certificateFile, string keyFile)
+    public static X509Certificate2 AddKey(X509Certificate2 certificate, string certificateFile, string keyFile, string? passwordFile)
     {
         if (certificate.GetRSAPublicKey() is { } rsa)
         {
@@ -42,19 +42,35 @@ internal static class PemFiles
         char[] key = ReadText(keyFile);
         try
         {
-            if (key.AsSpan().Contains("ENCRYPTED", StringComparison.Ordinal))
-            {
-                throw new TlsConfigurationException($"the key in \"{keyFile}\" is protected with a password, which is not supported");
-            }
-
             X509Certificate2 pair;
-            try
+            if (EncryptedKey.IsEncrypted(key))
             {
-                pair = X509Certificate2.CreateFromPem(certificate.ExportCertificatePem(), key);
+                if (passwordFile is null)
+                {
+                    throw new TlsConfigurationException($"the key in \"{keyFile}\" is protected with a password; name a file with the password in \"ssl_password_file\"");
+                }
+
+                char[] passwords = ReadText(passwordFile, Encoding.UTF8);
+                try
+                {
+                    pair = EncryptedKey.Open(certificate.ExportCertificatePem(), key, passwords)
+                        ?? throw new TlsConfigurationException($"no password in \"{passwordFile}\" opens the key in \"{keyFile}\", or the key does not belong to \"{certificateFile}\"");
+                }
+                finally
+                {
+                    Array.Clear(passwords);
+                }
             }
-            catch (Exception e) when (e is CryptographicException or ArgumentException)
+            else
             {
-                throw new TlsConfigurationException($"the key in \"{keyFile}\" is not valid or does not belong to \"{certificateFile}\"");
+                try
+                {
+                    pair = X509Certificate2.CreateFromPem(certificate.ExportCertificatePem(), key);
+                }
+                catch (Exception e) when (e is CryptographicException or ArgumentException)
+                {
+                    throw new TlsConfigurationException($"the key in \"{keyFile}\" is not valid or does not belong to \"{certificateFile}\"");
+                }
             }
 
             if (!OperatingSystem.IsWindows())
@@ -97,7 +113,7 @@ internal static class PemFiles
         }
     }
 
-    private static char[] ReadText(string file)
+    private static char[] ReadText(string file, Encoding? encoding = null)
     {
         try
         {
@@ -109,7 +125,10 @@ internal static class PemFiles
 
             byte[] bytes = new byte[stream.Length];
             stream.ReadExactly(bytes);
-            char[] text = Encoding.Latin1.GetChars(bytes);
+
+            // Some editors on Windows put this mark first, and then the first line is not found.
+            int start = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
+            char[] text = (encoding ?? Encoding.Latin1).GetChars(bytes, start, bytes.Length - start);
             CryptographicOperations.ZeroMemory(bytes);
             return text;
         }

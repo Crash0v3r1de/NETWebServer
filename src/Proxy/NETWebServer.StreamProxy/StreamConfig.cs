@@ -79,9 +79,8 @@ public sealed class StreamConfig : IDisposable
 
     public int ConnectionsPerClient { get; private set; }
 
-    /// <summary>The certificates in use, for monitoring when they end.</summary>
-    public IEnumerable<(string Subject, DateTime NotAfter)> Certificates =>
-        _tls.Where(s => s.NotAfter is not null).Select(s => (s.Subject, s.NotAfter!.Value));
+    /// <summary>The certificates in use.</summary>
+    public IEnumerable<CertificateInUse> Certificates => CertificateInUse.Of(_tls);
 
     /// <summary>Whether an address is a load balancer, which connects for many clients.</summary>
     public bool IsTrustedProxy(ClientAddress address) => RealIpSettings.Contains([.. _trusted], address);

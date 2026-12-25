@@ -312,9 +312,8 @@ public sealed class HttpConfig : IDisposable
     /// <summary>Whether something uses the configuration without a client, such as a mirrored request. It must not be disposed then.</summary>
     public bool IsInUse => _usage.Value > 0;
 
-    /// <summary>The certificates in use, for monitoring when they end.</summary>
-    public IEnumerable<(string Subject, DateTime NotAfter)> Certificates =>
-        _resources.OfType<TlsServer>().Where(s => s.NotAfter is not null).Select(s => (s.Subject, s.NotAfter!.Value));
+    /// <summary>The certificates in use.</summary>
+    public IEnumerable<CertificateInUse> Certificates => CertificateInUse.Of(_resources.OfType<TlsServer>());
 
     /// <summary>Whether an address is a load balancer, which connects for many clients.</summary>
     public bool IsTrustedProxy(ClientAddress address) => RealIpSettings.Contains(_trustedProxies, address);
