@@ -8,6 +8,9 @@
 #
 # Web pages in /var/www are never deleted.
 set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tools/linux/selinux.common.sh
+. "$here/selinux.common.sh"
 
 data=no
 dry=no
@@ -34,7 +37,8 @@ if [[ $dry == no && $EUID -ne 0 ]]; then
 fi
 
 # Only the script for pools can give sites their old permissions back.
-pools=$(find /etc/netwebserver/php -name '*.conf' -exec basename {} .conf \; 2>/dev/null | sort | paste -sd ' ')
+pools=''
+[[ ! -d /etc/netwebserver/php ]] || pools=$(find /etc/netwebserver/php -name '*.conf' -exec basename {} .conf \; | sort | paste -sd ' ')
 if [[ -n $pools ]]; then
     echo "Remove the PHP pools first, with tools/linux/remove-php-pool.sh --name NAME: $pools" >&2
     exit 1
@@ -47,6 +51,7 @@ if [[ -e /etc/systemd/system/netwebserver.service ]]; then
 fi
 
 run rm -rf /usr/local/lib/netwebserver
+selinux_forget_programs /usr/local/lib/netwebserver
 if [[ $data == yes ]]; then
     run rm -rf /etc/netwebserver /var/log/netwebserver /var/lib/netwebserver
     if getent passwd netwebserver >/dev/null; then

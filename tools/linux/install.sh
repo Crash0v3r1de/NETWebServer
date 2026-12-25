@@ -41,6 +41,9 @@ run() {
     fi
 }
 
+# shellcheck source=tools/linux/selinux.common.sh
+. "$here/selinux.common.sh"
+
 if [[ $dry == no && $EUID -ne 0 ]]; then
     echo "This needs root. Use sudo, or --dry-run to see what it does." >&2
     exit 1
@@ -61,6 +64,7 @@ run install -d -o root -g root -m 0755 "$program_dir"
 # A new file under a temporary name and then a rename: the running program is not disturbed.
 run install -o root -g root -m 0755 "$program" "$program_dir/netwebserver.new"
 run mv -f "$program_dir/netwebserver.new" "$program_dir/netwebserver"
+selinux_label_programs "$program_dir"
 
 echo "== Configuration in $config_dir, readable by root and the server only"
 run install -d -o root -g "$account" -m 0750 "$config_dir"

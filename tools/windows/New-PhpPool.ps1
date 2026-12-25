@@ -117,7 +117,7 @@ $writablePaths = @()
 if ($SiteRoot) {
     $SiteRoot = Resolve-SiteRoot $SiteRoot $DataDirectory $ProgramDirectory
     foreach ($folder in $Writable) {
-        $path = [IO.Path]::GetFullPath((Join-Path $SiteRoot $folder))
+        $path = [IO.Path]::GetFullPath([IO.Path]::Combine($SiteRoot, $folder))
         if (-not $path.StartsWith("$SiteRoot\", [StringComparison]::OrdinalIgnoreCase)) {
             throw "-Writable $folder is not inside $SiteRoot."
         }
@@ -286,7 +286,7 @@ and the site needs a location for PHP:
 
     root $site;
     location ~ \.php`$ {
-        fastcgi_pass php:$Name;$(if ($Writable) { "`n        php_deny     $(($Writable | ForEach-Object { '"' + $_.Replace('\', '/').Trim('/') + '"' }) -join ' ');" })
+        fastcgi_pass php:$Name;$(if ($Writable) { "`n        php_deny     $(($writablePaths | ForEach-Object { '"' + $_.Substring($SiteRoot.Length + 1).Replace('\', '/').Trim('/') + '"' }) -join ' ');" })
     }
 
 Then: & "$(Join-Path $ProgramDirectory 'netwebserver.exe')" -s reload -p "$DataDirectory"

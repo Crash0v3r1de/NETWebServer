@@ -61,6 +61,8 @@ done
 
 # shellcheck source=tools/linux/php-pool.common.sh
 . "$here/php-pool.common.sh"
+# shellcheck source=tools/linux/selinux.common.sh
+. "$here/selinux.common.sh"
 
 # --- Checks. Nothing is changed before all of them have passed. ---
 
@@ -87,7 +89,7 @@ fi
 [[ -x $program ]] || fail "The program was not found at $program. Run tools/build/publish.sh first, or use --program."
 
 if [[ -z $php ]]; then
-    php=$(find /usr/sbin -maxdepth 1 -name 'php-fpm*' 2>/dev/null | sort -V | tail -n 1)
+    php=$(find /usr/sbin/ -maxdepth 1 -name 'php-fpm*' 2>/dev/null | sort -V | tail -n 1)
     [[ -n $php ]] || fail "There is no php-fpm in /usr/sbin. Install the package php-fpm, or name the program with --php."
 fi
 for file in "$php" ${ini:+"$ini"}; do
@@ -141,7 +143,7 @@ if [[ -n $site ]]; then
     old_site=$(site_of "$name")
     [[ -z $old_site || $old_site == "$site" ]] || fail "The pool $name has the site $old_site. Remove the pool first, or choose another name."
     for folder in ${writable[@]+"${writable[@]}"}; do
-        path=$(realpath -sm -- "$site/$folder")
+        if [[ $folder == /* ]]; then path=$(realpath -sm -- "$folder"); else path=$(realpath -sm -- "$site/$folder"); fi
         [[ $path == "$site/"* ]] || fail "--writable $folder is not inside $site."
         [[ $(realpath -m -- "$path") == "$path" ]] || fail "--writable $folder goes through a link."
         [[ ! -e $path || -d $path ]] || fail "--writable $folder is not a folder."
@@ -211,6 +213,7 @@ if ! cmp -s "$program" "$program_dir/netwebserver-php-host"; then
     # Pools that run keep the old file until they are restarted.
     run install -o root -g root -m 0755 "$program" "$program_dir/netwebserver-php-host.new"
     run mv -f "$program_dir/netwebserver-php-host.new" "$program_dir/netwebserver-php-host"
+    selinux_label_programs "$program_dir"
 fi
 
 echo "== Configuration in $conf"
