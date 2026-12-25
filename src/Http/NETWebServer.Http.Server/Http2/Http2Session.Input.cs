@@ -507,9 +507,13 @@ internal sealed partial class Http2Session
             _running++;
             _idleDeadline = Never;
             AddCredit(1);
-            if (_requests >= Server.KeepAliveRequests || Server.KeepAliveTimeoutMs == 0)
+            if (Server.KeepAliveTimeoutMs == 0)
             {
                 GoAway(Http2Error.None);
+            }
+            else if (_requests >= Server.KeepAliveRequests)
+            {
+                Retire();
             }
         }
 
@@ -596,7 +600,8 @@ internal sealed partial class Http2Session
         return true;
     }
 
-    private bool IsRemembered(int streamId) => Array.IndexOf(_remembered, streamId) >= 0;
+    /// <summary>The client may still send frames of this stream, because it did not know yet that it was reset or not accepted.</summary>
+    private bool IsRemembered(int streamId) => streamId > _finalStream || Array.IndexOf(_remembered, streamId) >= 0;
 
     // --- Request bodies ---
 
@@ -777,7 +782,7 @@ internal sealed partial class Http2Session
 
                     readable = default;
                 }
-                else if (exchange.RemoteEnded)
+                else if (exchange.RemoteEnded || exchange.IsReadingStopped)
                 {
                     return 0;
                 }
@@ -793,14 +798,11 @@ internal sealed partial class Http2Session
                     }
 
                     exchange.OwesContinue = false;
-                    long now = Now;
-                    exchange.BodyStartedAt = exchange.BodyStartedAt == 0 ? now : exchange.BodyStartedAt;
+                    if (!exchange.IsBodyUntimed)
+                    {
+                        LimitReadTime(exchange);
+                    }
 
-                    // Two limits, as for HTTP/1.1: the wait for the next bytes, and an average rate.
-                    long timeout = exchange.Location.BodyTimeoutMs;
-                    long allowed = timeout + exchange.BodyRead * 1000 / MinBodyBytesPerSecond - (now - exchange.BodyStartedAt);
-                    exchange.ReadDeadline = now + Math.Clamp(allowed, 0, timeout);
-                    ArmTimer(exchange.ReadDeadline);
                     readable = exchange.Readable.Arm();
                 }
             }
@@ -821,6 +823,34 @@ internal sealed partial class Http2Session
             {
                 exchange.ReadDeadline = Never;
             }
+        }
+    }
+
+    /// <summary>Two limits, as for HTTP/1.1: the wait for the next bytes, and an average rate.</summary>
+    private void LimitReadTime(Http2Exchange exchange)
+    {
+        long now = Now;
+        exchange.BodyStartedAt = exchange.BodyStartedAt == 0 ? now : exchange.BodyStartedAt;
+        long timeout = exchange.Location.BodyTimeoutMs;
+        long allowed = timeout + exchange.BodyRead * 1000 / MinBodyBytesPerSecond - (now - exchange.BodyStartedAt);
+        exchange.ReadDeadline = now + Math.Clamp(allowed, 0, timeout);
+        ArmTimer(exchange.ReadDeadline);
+    }
+
+    public bool IsBodyReady(Http2Exchange exchange)
+    {
+        lock (_gate)
+        {
+            return exchange.Input.Length > 0 || exchange.RemoteEnded || exchange.IsGone;
+        }
+    }
+
+    public void StopReading(Http2Exchange exchange)
+    {
+        lock (_gate)
+        {
+            exchange.IsReadingStopped = true;
+            exchange.Readable.Set(true);
         }
     }
 
@@ -1009,6 +1039,10 @@ internal sealed partial class Http2Session
             if (!frame.Has(Http2Flags.Ack))
             {
                 payload.CopyTo(QueueControl(8, Http2FrameType.Ping, Http2Flags.Ack, 0));
+            }
+            else if (_retiring && payload.SequenceEqual(RetirePing))
+            {
+                GoAway(Http2Error.None);
             }
         }
     }

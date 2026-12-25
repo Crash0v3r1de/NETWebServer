@@ -319,7 +319,7 @@ internal sealed partial class Http2Session
         int length = 0;
         if (exchange.HeadPending)
         {
-            bool ends = exchange.EndPending && exchange.DataPending.IsEmpty;
+            bool ends = exchange.EndPending && exchange.DataPending.IsEmpty && exchange.Trailers.IsEmpty;
             length = WriteHead(exchange, output, ends);
             if (length == 0)
             {
@@ -336,6 +336,19 @@ internal sealed partial class Http2Session
             }
         }
 
+        if (exchange.DataPending.IsEmpty && exchange.EndPending && !exchange.Trailers.IsEmpty)
+        {
+            int trailers = WriteTrailers(exchange, output[length..]);
+            exchange.BatchFraming += trailers;
+            if (trailers > 0)
+            {
+                exchange.EndPending = false;
+                exchange.LocalEnded = true;
+            }
+
+            return length + trailers;
+        }
+
         ReadOnlyMemory<byte> data = exchange.DataPending;
         long allowed = Math.Min(Math.Min(exchange.SendWindow, _sendWindow), Http2Defaults.MaxFrameSize);
         int room = output.Length - length - Http2FrameHeader.Size;
@@ -347,7 +360,7 @@ internal sealed partial class Http2Session
             return length;
         }
 
-        bool last = count == data.Length && exchange.EndPending;
+        bool last = count == data.Length && exchange.EndPending && exchange.Trailers.IsEmpty;
         new Http2FrameHeader(count, Http2FrameType.Data, last ? Http2Flags.EndStream : Http2Flags.None, exchange.StreamId).Write(output[length..]);
         data.Span[..count].CopyTo(output[(length + Http2FrameHeader.Size)..]);
         exchange.DataPending = data[count..];
@@ -419,7 +432,42 @@ internal sealed partial class Http2Session
             HpackEncoder.Write(ref writer, "content-length"u8, number.Written);
         }
 
-        ReadOnlySpan<byte> rest = exchange.ResponseHeaders;
+        WriteLines(ref writer, exchange.ResponseHeaders);
+        if (writer.Truncated)
+        {
+            return 0;
+        }
+
+        int written = WriteBlock(output, writer.Length, exchange.StreamId, ends);
+        if (written > 0)
+        {
+            _clearTable = false;
+        }
+
+        return written;
+    }
+
+    private int WriteTrailers(Http2Exchange exchange, Span<byte> output)
+    {
+        if (output.Length < 256)
+        {
+            return 0;
+        }
+
+        var writer = new ByteWriter(output[Http2FrameHeader.Size..]);
+        if (_clearTable)
+        {
+            writer.Append(0x20);
+        }
+
+        WriteLines(ref writer, exchange.Trailers.Span);
+        int written = writer.Truncated ? 0 : WriteBlock(output, writer.Length, exchange.StreamId, ends: true);
+        _clearTable &= written == 0;
+        return written;
+    }
+
+    private static void WriteLines(ref ByteWriter writer, ReadOnlySpan<byte> rest)
+    {
         while (!rest.IsEmpty)
         {
             int end = rest.IndexOf("\r\n"u8);
@@ -433,19 +481,6 @@ internal sealed partial class Http2Session
 
             rest = rest[(end + 2)..];
         }
-
-        if (writer.Truncated)
-        {
-            return 0;
-        }
-
-        int written = WriteBlock(output, writer.Length, exchange.StreamId, ends);
-        if (written > 0)
-        {
-            _clearTable = false;
-        }
-
-        return written;
     }
 
     /// <summary>Puts frame headers around a header block that starts after the room for the first one. Returns zero if there is no room.</summary>
@@ -514,10 +549,10 @@ internal sealed partial class Http2Session
     private void QueueReset(int streamId, Http2Error error) =>
         BinaryPrimitives.WriteInt32BigEndian(QueueControl(4, Http2FrameType.ResetStream, Http2Flags.None, streamId), (int)error);
 
-    private void QueueGoAway(Http2Error error)
+    private void QueueGoAway(Http2Error error, int lastStream)
     {
         Span<byte> payload = QueueControl(8, Http2FrameType.GoAway, Http2Flags.None, 0);
-        BinaryPrimitives.WriteInt32BigEndian(payload, _lastStream);
+        BinaryPrimitives.WriteInt32BigEndian(payload, lastStream);
         BinaryPrimitives.WriteInt32BigEndian(payload[4..], (int)error);
     }
 

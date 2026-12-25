@@ -72,19 +72,20 @@ internal partial class ProxyConfig : IConfigSettings
     private ValueTemplate? _tlsName;
     private SslProtocols? _protocols;
     private bool? _resume;
+    private bool? _http2;
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
         .. Common("proxy_"),
+        .. Headers("proxy_"),
         .. Passing("proxy_"),
         .. Tls("proxy_"),
         new("proxy_method", All, 1, 1, SetMethod),
-        new("proxy_set_header", All, 2, 2, AddHeader) { Repeatable = true },
         new("proxy_set_body", All, 1, 1, c => Of(c)._body = ValueTemplate.Compile(c, 0)),
         new("underscores_in_headers", ["http", "server"], 1, 1, c => Of(c)._allowUnderscores = c.Flag(0)),
         new("proxy_redirect", All, 1, 2, AddRedirect) { Repeatable = true },
         new("client_body_temp_path", All, 1, 1, c => Of(c)._bodyFolder = c.Document.ResolvePath(c.Arg(0))),
-        new("proxy_http_version", All, 1, 1, CheckVersion),
+        new("proxy_http_version", All, 1, 1, SetVersion),
         new("proxy_cache_convert_head", All, 1, 1, c => Of(c)._cacheConvertHead = c.Flag(0)),
     ];
 
@@ -102,15 +103,25 @@ internal partial class ProxyConfig : IConfigSettings
         new(prefix + "ignore_client_abort", All, 1, 1, c => Of(c)._ignoreAbort = c.Flag(0)),
     ];
 
-    /// <summary>For protocols that carry whole requests and responses.</summary>
-    protected static IEnumerable<DirectiveSpec> Passing(string prefix) =>
+    /// <summary>For protocols with the headers of HTTP in both directions.</summary>
+    protected static IEnumerable<DirectiveSpec> Headers(string prefix) =>
+        [new(prefix + "set_header", All, 2, 2, AddHeader) { Repeatable = true }];
+
+    /// <summary>For protocols whose responses have the headers of HTTP.</summary>
+    protected static IEnumerable<DirectiveSpec> Answers(string prefix) =>
     [
-        new(prefix + "pass_request_headers", All, 1, 1, c => Of(c)._passHeaders = c.Flag(0)),
-        new(prefix + "pass_request_body", All, 1, 1, c => Of(c)._passBody = c.Flag(0)),
         new(prefix + "hide_header", All, 1, 1, c => AddName(c, Of(c)._hidden)) { Repeatable = true },
         new(prefix + "pass_header", All, 1, 1, AddPassed) { Repeatable = true },
         new(prefix + "ignore_headers", All, 1, 16, SetIgnored),
         new(prefix + "intercept_errors", All, 1, 1, c => Of(c)._intercept = c.Flag(0)),
+    ];
+
+    /// <summary>For protocols that carry whole requests and responses, one after the other.</summary>
+    protected static IEnumerable<DirectiveSpec> Passing(string prefix) =>
+    [
+        .. Answers(prefix),
+        new(prefix + "pass_request_headers", All, 1, 1, c => Of(c)._passHeaders = c.Flag(0)),
+        new(prefix + "pass_request_body", All, 1, 1, c => Of(c)._passBody = c.Flag(0)),
         new(prefix + "buffering", All, 1, 1, c => Of(c)._buffering = c.Flag(0)),
         new(prefix + "buffers", All, 2, 2, SetBuffers),
         new(prefix + "request_buffering", All, 1, 1, c => Of(c)._requestBuffering = c.Flag(0)),
@@ -183,6 +194,7 @@ internal partial class ProxyConfig : IConfigSettings
         _tlsName ??= from?._tlsName;
         _protocols ??= from?._protocols ?? TlsSettings.DefaultProtocols;
         _resume ??= from?._resume ?? true;
+        _http2 ??= from?._http2 ?? IsGrpc;
         InheritCache(from);
     }
 
@@ -239,6 +251,8 @@ internal partial class ProxyConfig : IConfigSettings
             PassHeaders = _passHeaders!.Value,
             PassBody = _passBody!.Value,
             App = app,
+            IsHttp2 = _http2!.Value,
+            IsGrpc = IsGrpc,
             Cache = BuildCache(scope, caches, app is not null, errors),
             Caches = caches,
             AllowUnderscores = shared._allowUnderscores!.Value,
@@ -246,6 +260,7 @@ internal partial class ProxyConfig : IConfigSettings
             PassedHeaders = [.. _passed],
             Accel = (AccelHeaders.Redirect | AccelHeaders.Buffering) & ~_ignored!.Value,
             SavesHeaders = HttpVariables.Of(scope).UsesFamily(ProxyVariables.HeaderFamily),
+            SavesTrailers = HttpVariables.Of(scope).UsesFamily(ProxyVariables.TrailerFamily),
             InterceptErrors = _intercept!.Value,
             Redirects = [.. _redirects.Select(r => r ?? (app is null ? DefaultRedirect(target, core) : null)).OfType<RedirectRule>()],
             BodyFolder = _requestBuffering!.Value ? folder : null,
@@ -267,7 +282,11 @@ internal partial class ProxyConfig : IConfigSettings
     }
 
     /// <summary>Loads what the <c>proxy_ssl_*</c> lines name. Reports an error and returns null if that fails.</summary>
-    public TlsClient? LoadTls(UpstreamSet upstreams, ConfigDirective line, List<ConfigProblem> errors)
+    /// <param name="upstreams">Where clients with the same settings are shared.</param>
+    /// <param name="line">The line to name in an error.</param>
+    /// <param name="errors">Where errors go.</param>
+    /// <param name="http2">Whether the servers speak HTTP/2. Null means as for requests.</param>
+    public TlsClient? LoadTls(UpstreamSet upstreams, ConfigDirective line, List<ConfigProblem> errors, bool? http2 = null)
     {
         try
         {
@@ -280,6 +299,7 @@ internal partial class ProxyConfig : IConfigSettings
                 AllowResume = _resume!.Value,
                 CertificateFile = _certificate,
                 KeyFile = _key,
+                Http2 = http2 ?? _http2!.Value,
             });
         }
         catch (TlsConfigurationException e)
@@ -320,11 +340,14 @@ internal partial class ProxyConfig : IConfigSettings
         "uwsgi" => c.Scope.Get<UwsgiConfig>(),
         "scgi" => c.Scope.Get<ScgiConfig>(),
         "memcached" => c.Scope.Get<MemcachedConfig>(),
+        "grpc" => c.Scope.Get<GrpcConfig>(),
         _ => c.Scope.Get<ProxyConfig>(),
     };
 
     /// <summary>What the protocol needs beyond this class, or null for HTTP.</summary>
     protected virtual AppSettings? BuildApp() => null;
+
+    protected virtual bool IsGrpc => false;
 
     /// <summary>Whether an address with variables can ask for TLS.</summary>
     protected virtual bool MayBeSecure => true;
@@ -579,12 +602,14 @@ internal partial class ProxyConfig : IConfigSettings
         Of(c)._next = next;
     }
 
-    private static void CheckVersion(DirectiveContext c)
+    private static void SetVersion(DirectiveContext c)
     {
-        if (c.Arg(0) != "1.1")
+        if (c.Arg(0) is not ("1.1" or "2"))
         {
-            c.Error(0, "\"proxy_http_version\" can only be \"1.1\"");
+            c.Error(0, "\"proxy_http_version\" can only be \"1.1\" or \"2\"");
         }
+
+        Of(c)._http2 = c.Arg(0) == "2";
     }
 
     private static void SetVerify(DirectiveContext c)

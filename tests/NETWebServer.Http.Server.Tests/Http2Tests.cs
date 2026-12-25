@@ -394,7 +394,7 @@ public class Http2Tests
         client.Dispose();
         await TestServer.Eventually(() => server.Connections.Count == 0, "the connection must end");
         Assert.InRange(server.SlowRequests, 0, 10);
-        Assert.InRange(Regex.Count(server.AccessLog, "/slow"), 1, 110);
+        Assert.InRange(Regex.Count(server.AccessLog, "/slow"), 1, 250); // 100 at once, and some more with time
         Assert.Contains("GET /slow HTTP/2.0|499|0|", server.AccessLog, StringComparison.Ordinal);
     }
 
@@ -410,7 +410,7 @@ public class Http2Tests
         client.Dispose();
         await TestServer.Eventually(() => server.Connections.Count == 0, "the connection must end");
         Assert.InRange(server.SlowRequests, 0, 10);
-        Assert.InRange(Regex.Count(server.AccessLog, "/slow"), 1, 110);
+        Assert.InRange(Regex.Count(server.AccessLog, "/slow"), 1, 250); // 100 at once, and some more with time
     }
 
     [Theory]
@@ -470,8 +470,59 @@ public class Http2Tests
         server.Connections.SettingsChanged();
         Assert.Equal(Http2Error.None, (await client.ReadAsync(Http2FrameType.GoAway)).Error);
         await client.SendAsync(Request(3, "/hello"));
+
+        // The client sent this one before it could know, so it is answered as well.
+        Assert.Equal("Hello, World!", Encoding.ASCII.GetString((await client.ReadAsync(Http2FrameType.Data)).Payload));
         Assert.Equal("slow", Encoding.ASCII.GetString((await client.ReadAsync(Http2FrameType.Data)).Payload));
+        Assert.Equal(Http2Error.None, (await client.ReadAsync(Http2FrameType.GoAway)).Error);
         Assert.Null(await client.ReadAsync());
+    }
+
+    [Fact]
+    public async Task The_last_request_is_named_after_the_client_knows()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 1;");
+        using Http2RawClient client = await ConnectAsync(server);
+        await client.SendAsync(Request(1, "/echo", "POST", end: false));
+        Assert.Equal("7FFFFFFF00000000", Convert.ToHexString((await client.ReadAsync(Http2FrameType.GoAway)).Payload));
+        Frame ping = await client.ReadAsync(Http2FrameType.Ping);
+
+        // On its way before the client read that.
+        await client.SendAsync(Request(3, "/echo", "POST", end: false));
+        await client.SendAsync(Http2FrameType.Ping, Http2Flags.Ack, 0, ping.Payload);
+        Assert.Equal("0000000300000000", Convert.ToHexString((await client.ReadAsync(Http2FrameType.GoAway)).Payload));
+
+        // Too late, but no reason to end the others.
+        await client.SendAsync(Request(5, "/echo", "POST", end: false));
+        await client.SendAsync(Http2FrameType.WindowUpdate, 0, 5, "00000100");
+        await client.SendAsync(Http2FrameType.Data, Http2Flags.EndStream, 5, "6262");
+        await client.SendAsync(Http2FrameType.Data, Http2Flags.EndStream, 1, "61");
+        Assert.Equal("a", (await client.ReadResponseAsync(1)).Body);
+        await client.SendAsync(Http2FrameType.Data, Http2Flags.EndStream, 3, "63");
+        Assert.Equal("c", (await client.ReadResponseAsync(3)).Body);
+        Assert.Null(await client.ReadAsync());
+    }
+
+    [Fact]
+    public async Task A_client_that_does_not_confirm_is_not_waited_for()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 1;");
+        using Http2RawClient client = await ConnectAsync(server);
+        await client.SendAsync(Request(1, "/hello"));
+        _ = await client.ReadAsync(Http2FrameType.Headers);
+        Assert.Equal(Http2Error.None, await client.ReadGoAwayAsync());
+    }
+
+    [Fact]
+    public async Task Busy_clients_lose_no_request_when_their_connection_is_replaced()
+    {
+        await using TestServer server = Server(http: "keepalive_requests 40;");
+        using HttpClient client = Browser(server);
+        await Parallel.ForEachAsync(Enumerable.Range(0, 1000), new ParallelOptions { MaxDegreeOfParallelism = 20 }, async (i, stop) =>
+        {
+            using HttpResponseMessage response = await client.PostAsync("/echo", new ByteArrayContent(new byte[i]), stop);
+            Assert.Equal(i, (await response.Content.ReadAsByteArrayAsync(stop)).Length);
+        });
     }
 
     [Fact]

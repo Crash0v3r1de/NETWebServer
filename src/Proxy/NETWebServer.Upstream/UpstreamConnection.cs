@@ -56,6 +56,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     private readonly string _tlsName;
     private readonly Transport _transport;
     private readonly TimerNode _timer;
+    private TimerNode? _sendTimer;
     private readonly Func<Transport, BufferPool, Translator>? _wrap;
     private readonly Http1ResponseParser _parser = new(MaxHeaders);
     private readonly long _openedAt = Environment.TickCount64;
@@ -159,6 +160,12 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
             }
         }
 
+        if (connection.Translator?.Start() is { } refused)
+        {
+            connection.Dispose();
+            return new ConnectResult(null, UpstreamProblem.Error, refused);
+        }
+
         connection.BeginRequest();
         return new ConnectResult(connection, UpstreamProblem.None, null);
     }
@@ -218,6 +225,11 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
         _disposed = true;
         _services.Timers.Remove(_timer);
+        if (_sendTimer is not null)
+        {
+            _services.Timers.Remove(_sendTimer);
+        }
+
         _transport.Dispose();
         _input.Return();
         _input = default;
@@ -246,7 +258,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     /// being sent. With TLS this is not known, because other messages arrive as well. Applications
     /// may answer while they still read, so for them it is always false.
     /// </summary>
-    public bool HasEarlyAnswer => _tls is null && Translator is null && _transport.IsReadable(out _);
+    public bool HasEarlyAnswer => Translator is null ? _tls is null && _transport.IsReadable(out _) : Translator.HasFullAnswer;
 
     /// <summary>Sends part of a request. Returns false if that failed; there may still be a response that explains why.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -273,6 +285,29 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
                 return Fail(UpstreamProblem.Error, $"sending the request failed: {result.Error}");
             }
 
+            data = data[result.Bytes..];
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The same while another flow reads the response, for protocols that allow it. A failure ends
+    /// the connection, and the flow that reads finds out why.
+    /// </summary>
+    public async ValueTask<bool> SendWhileReadingAsync(ReadOnlyMemory<byte> data, long timeoutMs)
+    {
+        _sendTimer ??= new TimerNode(this);
+        while (!data.IsEmpty)
+        {
+            _services.Timers.Schedule(_sendTimer, timeoutMs);
+            IoResult result = await _transport.SendAsync(data).ConfigureAwait(false);
+            if (!TimerWheel.Cancel(_sendTimer) || !result.Ok || result.Bytes == 0)
+            {
+                return false;
+            }
+
+            BytesSent += result.Bytes;
             data = data[result.Bytes..];
         }
 
@@ -511,6 +546,12 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
             _body = ResponseBody.None;
             _ended = true;
             return true;
+        }
+
+        if (_late)
+        {
+            // The time for sending was up.
+            return Fail(UpstreamProblem.Timeout, "it did not take the request in time");
         }
 
         if (Translator?.Problem is { } broken)

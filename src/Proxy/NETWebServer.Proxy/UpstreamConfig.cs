@@ -50,7 +50,7 @@ internal sealed class UpstreamConfig : IConfigSettings
         new("random", Inside, 0, 2, SetRandom),
         new("least_time", Inside, 1, 1, c => SetMethod(c, ReadTime(c, 0, c.Arg(0), BalancingMethod.LeastTimeToHead, BalancingMethod.LeastTimeToEnd))),
         new("sticky", Inside, 2, 9, SetSticky),
-        new("health_check", Inside, 0, 12, SetHealthCheck),
+        new("health_check", Inside, 0, 13, SetHealthCheck),
         new("circuit_breaker", Inside, 0, 5, SetBreaker),
         new("retry_budget", Inside, 1, 2, SetRetryBudget),
         new("keepalive", Inside, 1, 1, c => Of(c)._maxIdle = (int)c.Number(0, 0, 100_000)),
@@ -156,8 +156,15 @@ internal sealed class UpstreamConfig : IConfigSettings
             check = check with { Rule = match?.Get<HealthMatch>() };
         }
 
-        // The certificates and rules of the "proxy_ssl_*" lines around the block.
-        return _healthOverTls ? check with { Tls = scope.Outer!.Get<ProxyConfig>().LoadTls(upstreams, _healthLine!, errors) } : check;
+        bool isGrpc = check.GrpcService is not null;
+        if (isGrpc && _healthMatch is not null)
+        {
+            errors.Add(new ConfigProblem(_healthLine!.Location, "\"match\" cannot be used with \"type=grpc\", because the health service of gRPC gives the result itself"));
+        }
+
+        // The certificates and rules of the "proxy_ssl_*" or "grpc_ssl_*" lines around the block.
+        ProxyConfig tls = isGrpc ? scope.Outer!.Get<GrpcConfig>() : scope.Outer!.Get<ProxyConfig>();
+        return _healthOverTls ? check with { Tls = tls.LoadTls(upstreams, _healthLine!, errors, http2: isGrpc) } : check;
     }
 
     private static UpstreamConfig Of(DirectiveContext c) => c.Scope.Get<UpstreamConfig>();
@@ -398,9 +405,18 @@ internal sealed class UpstreamConfig : IConfigSettings
                 case "host=" when HttpSyntax.IsHost(Encoding.UTF8.GetBytes(value)):
                     check = check with { Host = value };
                     return true;
-                case "type=" when value is "http" or "https" or "tcp":
-                    Of(c)._healthOverTls = value == "https";
+                case "type=" when value is "http" or "https" or "tcp" or "grpc" or "grpcs":
+                    Of(c)._healthOverTls = value is "https" or "grpcs";
+                    check = check with { GrpcService = value.StartsWith('g') ? check.GrpcService ?? "" : null };
                     uri = value == "tcp" ? null : uri;
+                    return true;
+                case "grpc_service=" when value.Length <= 120 && Encoding.UTF8.GetByteCount(value) <= 120:
+                    if (check.GrpcService is null)
+                    {
+                        c.Error("\"grpc_service\" needs \"type=grpc\" or \"type=grpcs\" before it");
+                    }
+
+                    check = check with { GrpcService = value };
                     return true;
                 case "interval=" when TryTime(value, out TimeSpan time) && time >= TimeSpan.FromSeconds(1):
                     check = check with { Interval = time };

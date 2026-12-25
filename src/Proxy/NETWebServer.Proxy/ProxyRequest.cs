@@ -78,6 +78,9 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     /// <summary>The headers of the last response as <c>name: value\r\n</c>, if a variable needs them.</summary>
     public byte[] SavedHeaders { get; private set; } = [];
 
+    /// <summary>What followed the body of the last response, in the same form.</summary>
+    public byte[] SavedTrailers { get; private set; } = [];
+
     /// <summary>What a request holds from its first proxied location to the end.</summary>
     public static ProxyRequest Of(HttpExchange exchange, ObjectPool<ProxyRequest> pool)
     {
@@ -110,6 +113,10 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         _errorOutputBytes = 0;
         Target = null;
         SavedHeaders = [];
+        SavedTrailers = [];
+        _upload = null;
+        _uploadFailure = null;
+        _isUploadStopped = false;
         pool.Return(this);
     }
 
@@ -140,8 +147,9 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         bool sendsBody = settings.PassBody && settings.Body is null && settings.App?.Key is null && !_exchange.IsMethodReplaced;
         if (sendsBody)
         {
+            _exchange.IsBodyUntimed |= IsDuplex;
             await _body.PrepareAsync(
-                _exchange, settings.BodyFolder ?? (_exchange.RequestContentLength < 0 ? settings.UnknownLengthFolder : null)).ConfigureAwait(false);
+                _exchange, settings.BodyFolder ?? (_exchange.RequestContentLength < 0 ? settings.UnknownLengthFolder : null), wait: !IsDuplex).ConfigureAwait(false);
             if (_body.IsConsumed)
             {
                 throw new HttpFailure(502, "the request body was already passed on and cannot be sent again");
@@ -266,10 +274,10 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             bool fresh = false;
             while (true)
             {
-                UpstreamConnection? connection = fresh ? null : peer.TryTake(_tls, _tlsName, _settings.App?.Wrap);
+                UpstreamConnection? connection = fresh ? null : peer.TryTake(_tls, _tlsName, _settings.Wrap);
                 if (connection is null)
                 {
-                    ConnectResult result = await peer.ConnectAsync(_tls, _tlsName, _settings.ConnectTimeoutMs, _settings.App?.Wrap).ConfigureAwait(false);
+                    ConnectResult result = await peer.ConnectAsync(_tls, _tlsName, _settings.ConnectTimeoutMs, _settings.Wrap).ConfigureAwait(false);
                     if (result.Connection is null)
                     {
                         // Nothing was sent, so any request can go to another server.
@@ -300,6 +308,16 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                 if (ok)
                 {
                     break;
+                }
+
+                await EndUploadAsync().ConfigureAwait(false);
+                if (connection.Translator is { WasRefused: true } && !fresh && !_body.IsConsumed)
+                {
+                    // The server has not looked at the request. That is how it says goodbye before a restart.
+                    _connection = null;
+                    connection.Dispose();
+                    fresh = true;
+                    continue;
                 }
 
                 if (connection is { IsReused: true, BytesReceived: 0, Problem: UpstreamProblem.Error } && !_body.IsConsumed
@@ -335,11 +353,13 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             }
 
             PhaseResult passed = await PassOnAsync(_connection, peer).ConfigureAwait(false);
+            await EndUploadAsync().ConfigureAwait(false);
             finished = _connection.IsBodyDone && _connection.Problem == UpstreamProblem.None;
             return (passed, 0);
         }
         catch (UpstreamFailure e)
         {
+            await EndUploadAsync().ConfigureAwait(false);
             failed = e.Problem != UpstreamProblem.NoMemory;
             Log(LogLevel.Error, e.Message, peer);
             throw new HttpFailure(StatusOf(e.Problem), "the response from the server behind the proxy is not complete");
@@ -347,6 +367,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         finally
         {
             EndWatch();
+            await StopUploadAsync().ConfigureAwait(false);
             _attempts[index].ResponseMs = PreciseTime.Milliseconds - started;
             if (_connection is { } used)
             {
@@ -409,7 +430,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         {
             ReadOnlyMemory<byte> text = _settings.DynamicTarget.Evaluate(_exchange);
             string address = Encoding.Latin1.GetString(text.Span);
-            Target = _settings.App is null ? ProxyTarget.Parse(address) : ProxyTarget.ParseServer(address, isSecure: false);
+            Target = _settings.IsGrpc ? ProxyTarget.ParseGrpc(address) : _settings.App is null ? ProxyTarget.Parse(address) : ProxyTarget.ParseServer(address, isSecure: false);
             if (Target is null || Target.SocketPath is not null
                 || (_settings.App is not null && Target.Port < 0 && _settings.Upstreams.FindBlock(Target.Host) is null))
             {
@@ -630,6 +651,12 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             writer.Append("Content-Length: 0\r\n"u8);
         }
 
+        if (_settings.IsGrpc && _exchange.TryGetHeader("te"u8, out ReadOnlySpan<byte> te) && Ascii.EqualsIgnoreCase(te, "trailers"u8))
+        {
+            // Some servers refuse calls without it.
+            writer.Append("TE: trailers\r\n"u8);
+        }
+
         _mayKeep = true;
         _wantsUpgrade = false;
         if (_settings.Connection is { } connection && Ascii.EqualsIgnoreCase(connection.Evaluate(_exchange).Span, "close"u8))
@@ -639,7 +666,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
         // Only a protocol that is known to be safe behind a proxy. "h2c", for example, would let a
         // client send requests that nobody here ever sees.
-        if (_settings.Upgrade is { } upgrade && _exchange.WantsUpgrade && _exchange.Method == HttpMethod.Get && !_exchange.HasRequestBody
+        if (_settings.Upgrade is { } upgrade && !_settings.IsHttp2 && _exchange.WantsUpgrade && _exchange.Method == HttpMethod.Get && !_exchange.HasRequestBody
             && Ascii.EqualsIgnoreCase(upgrade.Evaluate(_exchange).Span, "websocket"u8))
         {
             _wantsUpgrade = true;
@@ -718,6 +745,13 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
         // After a stream has begun, the request cannot be sent again.
         _body.IsConsumed |= kind == BodyKind.Stream;
+        if (kind == BodyKind.Stream && IsDuplex)
+        {
+            // The server may answer before it has everything, and the client may wait for that answer.
+            _upload = UploadAsync(connection, framing, framing == Framing.None ? default : data);
+            return true;
+        }
+
         return await SendRestAsync(connection, kind, framing, framing == Framing.None ? default : data).ConfigureAwait(false);
     }
 
@@ -748,11 +782,16 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                     count = await _exchange.ReadBodyAsync(room).ConfigureAwait(false);
                 }
 
+                if (_isUploadStopped)
+                {
+                    return false;
+                }
+
                 if (count == 0)
                 {
                     return framing switch
                     {
-                        Framing.Chunked => await connection.SendAsync(LastChunk, _settings.SendTimeoutMs).ConfigureAwait(false),
+                        Framing.Chunked => await SendPieceAsync(connection, LastChunk).ConfigureAwait(false),
                         Framing.FastCgi => await connection.SendAsync(LastRecord, _settings.SendTimeoutMs).ConfigureAwait(false),
                         _ => true,
                     };
@@ -760,7 +799,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
                 // A server that has refused the request may close the connection. Its answer is lost if more is sent then.
                 ReadOnlyMemory<byte> piece = Frame(framing, buffer.Memory, count);
-                if (connection.HasEarlyAnswer || !await connection.SendAsync(piece, _settings.SendTimeoutMs).ConfigureAwait(false))
+                if (connection.HasEarlyAnswer || !await SendPieceAsync(connection, piece).ConfigureAwait(false))
                 {
                     return false;
                 }
@@ -770,6 +809,64 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         {
             buffer.Return();
         }
+    }
+
+    private ValueTask<bool> SendPieceAsync(UpstreamConnection connection, ReadOnlyMemory<byte> piece) =>
+        IsDuplex ? connection.SendWhileReadingAsync(piece, _settings.SendTimeoutMs) : connection.SendAsync(piece, _settings.SendTimeoutMs);
+
+    // --- Both directions at once ---
+
+    // Sends the body while the response is read already.
+    private Task<bool>? _upload;
+    private HttpFailure? _uploadFailure;
+    private volatile bool _isUploadStopped;
+
+    private bool IsDuplex => _settings.IsGrpc && _exchange.CanReadWhileWriting;
+
+    private async Task<bool> UploadAsync(UpstreamConnection connection, Framing framing, ReadOnlyMemory<byte> first)
+    {
+        try
+        {
+            return await SendRestAsync(connection, BodyKind.Stream, framing, first).ConfigureAwait(false);
+        }
+        catch (HttpFailure e)
+        {
+            // The client is gone or has sent too much. The flow that reads the response must learn that.
+            _uploadFailure = e;
+            connection.Abort();
+            return false;
+        }
+    }
+
+    /// <summary>Waits for the end of the other direction. Its problem is the real one if both have failed.</summary>
+    private async ValueTask EndUploadAsync()
+    {
+        await StopUploadAsync().ConfigureAwait(false);
+        if (_uploadFailure is { } failure)
+        {
+            _uploadFailure = null;
+            throw failure;
+        }
+    }
+
+    private async ValueTask StopUploadAsync()
+    {
+        if (_upload is not { } upload)
+        {
+            return;
+        }
+
+        _upload = null;
+        if (!upload.IsCompleted)
+        {
+            // The response is over, so nobody needs the rest of the request.
+            _isUploadStopped = true;
+            _mayKeep = false;
+            _exchange.StopReadingBody();
+            _connection?.Abort();
+        }
+
+        _mayKeep &= await upload.ConfigureAwait(false);
     }
 
     private static readonly ReadOnlyMemory<byte> LastChunk = "0\r\n\r\n"u8.ToArray();
@@ -871,12 +968,17 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         {
             _exchange.ContentLength = length;
         }
+        else if (_settings.IsGrpc)
+        {
+            _exchange.IsLengthUnknown = true;
+        }
         else if (!_exchange.ResponseHasBody)
         {
             // The answer to HEAD must not claim a length that the other server did not tell.
             _exchange.IsLengthUnknown = true;
         }
 
+        _exchange.HasTrailers = _settings.IsGrpc && _exchange.CanSendTrailers;
         if (body == ResponseBody.None)
         {
             if (_exchange.ResponseHasBody)
@@ -902,7 +1004,45 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             await CopyAsync(connection).ConfigureAwait(false);
         }
 
+        PassTrailers(connection);
         return PhaseResult.Done;
+    }
+
+    /// <summary>Passes on the lines after the body, which tell whether a call of gRPC has worked.</summary>
+    private void PassTrailers(UpstreamConnection connection)
+    {
+        const int Max = 14 * 1024;
+        ReadOnlySpan<byte> trailers = connection.Translator is { } translator ? translator.Trailers : default;
+        if (_settings.SavesTrailers)
+        {
+            SavedTrailers = trailers.ToArray();
+        }
+
+        if (trailers.IsEmpty || !_exchange.HasTrailers)
+        {
+            return;
+        }
+
+        if (trailers.Length > Max)
+        {
+            throw new UpstreamFailure(UpstreamProblem.InvalidResponse, "the lines after its response are too large to pass on");
+        }
+
+        byte[] passed = new byte[trailers.Length];
+        int length = 0;
+        while (!trailers.IsEmpty)
+        {
+            ReadOnlySpan<byte> line = trailers[..(trailers.IndexOf((byte)'\n') + 1)];
+            trailers = trailers[line.Length..];
+            ReadOnlySpan<byte> name = line[..line.IndexOf((byte)':')];
+            if (KnownHeaders.Find(name) != KnownHeader.ContentLength && !_settings.Hides(name))
+            {
+                line.CopyTo(passed.AsSpan(length));
+                length += line.Length;
+            }
+        }
+
+        _exchange.Trailers = passed.AsMemory(0, length);
     }
 
     /// <summary>Uses a page of this server instead of the response, if the configuration has one for the status.</summary>
@@ -940,6 +1080,22 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             else
             {
                 StartWatching();
+                if (_settings.IsGrpc && !_exchange.HasStarted)
+                {
+                    // The client may wait for the head before it sends more.
+                    try
+                    {
+                        await _exchange.WriteAsync(default).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // The read still uses the buffer of the connection.
+                        connection.Abort();
+                        _ = await pending.ConfigureAwait(false);
+                        throw;
+                    }
+                }
+
                 part = await pending.ConfigureAwait(false);
                 StopWatching();
             }

@@ -30,8 +30,14 @@ public class Translator : Transport
     /// <summary>Whether the server said that it did not begin with the request, so that repeating it is always safe.</summary>
     public virtual bool WasRefused { get => false; protected set => _ = value; }
 
+    /// <summary>Whether the whole answer is here, so that the rest of the request is of no use.</summary>
+    public virtual bool HasFullAnswer => false;
+
     /// <summary>What followed the body, each as <c>name: value\r\n</c>. Known when the body has ended.</summary>
     public virtual ReadOnlySpan<byte> Trailers => default;
+
+    /// <summary>Called once the connection is open, and before anything is sent. Returns what is wrong, or null.</summary>
+    public virtual string? Start() => null;
 
     protected Transport Inner { get; }
 

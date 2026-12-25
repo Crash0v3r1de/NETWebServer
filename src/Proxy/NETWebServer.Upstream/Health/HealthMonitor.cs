@@ -132,7 +132,7 @@ internal sealed class HealthMonitor(UpstreamGroup group, HealthCheckSettings set
             EndPoint address = Settings.Port > 0 && _peer.Address is IPEndPoint ip ? new IPEndPoint(ip.Address, Settings.Port) : _peer.Address;
             string host = Settings.Host ?? (_peer.Server.Host.Length > 0 ? _peer.Server.Host : "localhost");
             ConnectResult opened = await UpstreamConnection.OpenAsync(
-                _peer, Services, Settings.Tls, Settings.Tls is null ? "" : host.Trim('[', ']'), Left(end), wrap: null, address).ConfigureAwait(false);
+                _peer, Services, Settings.Tls, Settings.Tls is null ? "" : host.Trim('[', ']'), Left(end), Settings.GrpcService is null ? null : Http2Client.Wrap, address).ConfigureAwait(false);
             if (opened.Connection is not { } connection)
             {
                 // Without memory nothing is known about the server.
@@ -151,7 +151,9 @@ internal sealed class HealthMonitor(UpstreamGroup group, HealthCheckSettings set
                     _connection = connection;
                 }
 
-                return Settings.Uri is null ? null : await AskAsync(connection, host, end).ConfigureAwait(false);
+                return Settings.GrpcService is { } service ? await AskGrpcAsync(connection, host, service, end).ConfigureAwait(false)
+                    : Settings.Uri is null ? null
+                    : await AskAsync(connection, host, end).ConfigureAwait(false);
             }
             finally
             {
@@ -201,6 +203,53 @@ internal sealed class HealthMonitor(UpstreamGroup group, HealthCheckSettings set
             return connection.Problem != UpstreamProblem.None ? connection.Reason
                 : !connection.IsBodyDone && body.Length < MaxBodyBytes ? "it did not send a response in time"
                 : rule.CheckBody(body.GetBuffer().AsSpan(0, (int)body.Length));
+        }
+
+        /// <summary>Calls <c>grpc.health.v1.Health/Check</c>.</summary>
+        private async Task<string?> AskGrpcAsync(UpstreamConnection connection, string host, string service, long end)
+        {
+            // One message with a prefix of five bytes. Its first field is the name of the service.
+            byte[] name = Encoding.UTF8.GetBytes(service);
+            byte[] message = name.Length == 0 ? [0, 0, 0, 0, 0] : [0, 0, 0, 0, (byte)(name.Length + 2), 0x0A, (byte)name.Length, .. name];
+            byte[] head = Encoding.UTF8.GetBytes($"POST /grpc.health.v1.Health/Check HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NETWebServer (health check)\r\nTE: trailers\r\nContent-Type: application/grpc\r\nContent-Length: {message.Length}\r\n\r\n");
+            await connection.SendAsync((byte[])[.. head, .. message], Left(end)).ConfigureAwait(false);
+            if (connection.Problem == UpstreamProblem.Timeout || !await connection.ReadHeadAsync(Left(end), MaxHeadBytes, mayUpgrade: false).ConfigureAwait(false))
+            {
+                return connection.Reason;
+            }
+
+            if (connection.Response.Status != 200)
+            {
+                return $"it answered with status {connection.Response.Status}";
+            }
+
+            // An answer without a message has its result in the head.
+            string lines = Encoding.Latin1.GetString(connection.Head[..connection.Response.Consumed]);
+            connection.BeginBody(toHead: false);
+            var body = new MemoryStream();
+            while (body.Length < MaxBodyBytes && await connection.ReadBodyAsync(Left(end)).ConfigureAwait(false) is { IsEmpty: false } part)
+            {
+                body.Write(part.Span);
+            }
+
+            if (connection.Problem != UpstreamProblem.None)
+            {
+                return connection.Reason;
+            }
+
+            lines = "\r\n" + lines + "\r\n" + Encoding.Latin1.GetString(connection.Translator!.Trailers);
+            const string Result = "\r\ngrpc-status:";
+            int start = lines.LastIndexOf(Result, StringComparison.OrdinalIgnoreCase);
+            string status = start < 0 ? "" : lines[(start + Result.Length)..].Split('\r')[0].Trim();
+            return status switch
+            {
+                // The first field of the message is 1 for "serving".
+                "0" => body.ToArray() is [0, 0, 0, 0, >= 2, 8, 1, ..] ? null : "it says that it is not serving",
+                "12" => "it has no health service of gRPC",
+                "5" => $"its health service does not know \"{service}\"",
+                "" => "it is not a server for gRPC",
+                _ => $"its health service failed with the gRPC status {status}",
+            };
         }
 
         private static long Left(long end) => Math.Max(end - Environment.TickCount64, 1);

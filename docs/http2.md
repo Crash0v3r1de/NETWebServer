@@ -21,7 +21,62 @@ server {
 - `listen 443 ssl http2;` was the older way to write it. It is refused with a hint.
 - Limits such as `client_max_body_size`, `limit_req`, `keepalive_requests` and the timeouts work for each request, as with HTTP/1.1. `$server_protocol` is `HTTP/2.0`.
 - Server push does not exist. Browsers have removed it.
-- After a reload, open connections finish the requests in progress and are then closed. Clients connect again without an error.
+- After a reload, and after `keepalive_requests`, open connections finish their requests and are then closed. The client is told first and gets a round trip to stop, so requests that are on their way are still answered.
+
+## HTTP/2 to the servers behind the proxy
+
+```nginx
+location /api/ {
+    proxy_http_version 2;
+    proxy_pass         https://backend;
+}
+```
+
+- Everything else about `proxy_pass` stays the same: balancing, other tries, buffering, cache and headers. The default is HTTP/1.1.
+- With `https://` the server must agree to HTTP/2 during the TLS handshake; otherwise it counts as failed, and the error log says so. With `http://` the server must accept HTTP/2 from the first byte.
+- One connection carries one request at a time, as with nginx, and is used again afterwards. This keeps a failure of one request away from the others. It is therefore not faster than HTTP/1.1; use it for servers that need it.
+- WebSocket needs HTTP/1.1 to the server.
+
+## gRPC
+
+```nginx
+upstream greeter {
+    server 10.0.0.11:5001;
+    server 10.0.0.12:5001;
+    health_check type=grpc interval=5s;
+}
+server {
+    listen 443 ssl;
+    http2  on;
+    ssl_certificate     example.com.pem;
+    ssl_certificate_key example.com.key;
+
+    location /greet.Greeter/ {
+        grpc_pass         grpc://greeter;      # or grpcs:// for TLS to the servers
+        grpc_read_timeout 10m;
+        client_max_body_size 0;
+    }
+}
+```
+
+All four kinds of calls work, also with messages in both directions at the same time. Messages are passed on when they arrive and are never collected.
+
+| Directive | Meaning |
+|---|---|
+| `grpc_pass` | `grpc://` or `grpcs://` and a server or an `upstream`. A path is not allowed. Without a scheme it is `grpc://` |
+| `grpc_set_header`, `grpc_hide_header`, `grpc_pass_header`, `grpc_ignore_headers`, `grpc_intercept_errors` | As the `proxy_` directives with these names |
+| `grpc_connect_timeout`, `grpc_send_timeout`, `grpc_read_timeout` | 5 s, 60 s, 60 s |
+| `grpc_next_upstream`, `grpc_next_upstream_tries`, `grpc_next_upstream_timeout` | When another server is tried |
+| `grpc_ssl_*` | As `proxy_ssl_*`. Certificates are checked by default |
+
+- **Calls that stay quiet for long** end after `grpc_read_timeout`. Raise it for streams that wait for events.
+- **`client_max_body_size` counts all messages of a call together.** Raise it, or set it to 0, for clients that send streams.
+- **Another try:** calls are POST requests, so they are repeated only if the server says that it did not begin with them, or could not be reached.
+- **The result of a call** is in the trailers and not in the HTTP status, which is nearly always 200. Log it with `$upstream_trailer_grpc_status` and `$upstream_trailer_grpc_message`; other trailers have the same form of name.
+- **Errors of the proxy itself** are HTTP statuses such as 502 and 504. Clients translate them, usually to `UNAVAILABLE`.
+- gRPC-Web is passed through with `proxy_pass` but not translated.
+
+Tested with the Python library of gRPC 1.51 with all kinds of calls, deadlines, messages of 10 MB, and 5,000 calls at 50 at a time.
 
 ## Protection against attacks
 

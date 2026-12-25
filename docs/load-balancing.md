@@ -80,7 +80,8 @@ upstream app {
 | Parameter | Default | Meaning |
 |---|---|---|
 | `uri=` | `/` | What to ask for |
-| `type=` | `http` | `https`, or `tcp` to only connect. **Use `tcp` for FastCGI, uwsgi, SCGI and memcached** |
+| `type=` | `http` | `https`, or `tcp` to only connect. **Use `tcp` for FastCGI, uwsgi, SCGI and memcached**, and `grpc` or `grpcs` for [gRPC](http2.md#grpc): it calls the standard `grpc.health.v1.Health` service |
+| `grpc_service=` | (empty) | The service to ask about with `type=grpc`. Empty means the server as a whole |
 | `host=` | the name in `server` | The `Host` header, and for `https` the name in the certificate |
 | `interval=` `jitter=` | 5s, a tenth of it | Time between checks, and a random time added to it |
 | `timeout=` | 5s | For the whole check |

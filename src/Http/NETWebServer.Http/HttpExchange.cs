@@ -229,6 +229,23 @@ public abstract class HttpExchange
     /// </summary>
     public virtual bool IsClientGone => false;
 
+    /// <summary>Whether a handler may read the request body in one flow while it writes the response in another.</summary>
+    public virtual bool CanReadWhileWriting => false;
+
+    /// <summary>Whether <see cref="ReadBodyAsync"/> has a result without waiting. Protocols that do not know say yes.</summary>
+    public virtual bool IsBodyReady => true;
+
+    /// <summary>
+    /// Set for calls that go on in both directions for as long as they like. The client may then be
+    /// silent between two parts of the body, so whoever sets this needs a time limit of its own.
+    /// </summary>
+    public bool IsBodyUntimed { get; set; }
+
+    /// <summary>Lets a read in progress, and every later one, return zero.</summary>
+    public virtual void StopReadingBody()
+    {
+    }
+
     /// <summary>
     /// Sends the prepared head with status 101 and hands over the connection. It ends when the
     /// handler returns.
@@ -479,6 +496,15 @@ public abstract class HttpExchange
     /// <summary>Whether a filter changes the body, so that its length cannot be told in an answer to HEAD.</summary>
     public bool IsLengthUnknown { get; set; }
 
+    /// <summary>Whether the client's protocol has a place for lines after the body, and this server uses it.</summary>
+    public virtual bool CanSendTrailers => false;
+
+    /// <summary>Set before the body starts if <see cref="Trailers"/> will follow it.</summary>
+    public bool HasTrailers { get; set; }
+
+    /// <summary>Lines after the body, each as <c>name: value\r\n</c>. They must be valid.</summary>
+    public ReadOnlyMemory<byte> Trailers { get; set; }
+
     /// <summary>The complete body, for responses that are already in memory.</summary>
     public ReadOnlyMemory<byte> Body { get; private set; }
 
@@ -583,6 +609,8 @@ public abstract class HttpExchange
         ContentLength = null;
         Date = null;
         IsLengthUnknown = false;
+        HasTrailers = false;
+        Trailers = default;
         Body = default;
         _headerLength = 0;
         LastModified = null;
@@ -736,6 +764,7 @@ public abstract class HttpExchange
         FailedOnce = false;
         StatusOverride = 0;
         DropConnection = false;
+        IsBodyUntimed = false;
         _pathLength = 0;
         _pathIsRaw = false;
         _requestId = UInt128.Zero;

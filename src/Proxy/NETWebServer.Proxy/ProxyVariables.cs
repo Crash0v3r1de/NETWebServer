@@ -11,6 +11,8 @@ internal static class ProxyVariables
     /// <summary>The variables that show one response header each.</summary>
     public const string HeaderFamily = "upstream_http_";
 
+    public const string TrailerFamily = "upstream_trailer_";
+
     private static readonly byte[][] CacheStatusNames = [.. Enum.GetNames<CacheStatus>().Select(n => Encoding.ASCII.GetBytes(n.ToUpperInvariant()))];
 
     private delegate bool AttemptValue(in Attempt attempt, ref ByteWriter writer);
@@ -74,7 +76,12 @@ internal static class ProxyVariables
         variables.DefineFamily(HeaderFamily, static name =>
         {
             byte[] header = Encoding.ASCII.GetBytes(name.Replace('_', '-'));
-            return (e, ref w) => Header(e, header, ref w);
+            return (e, ref w) => Header(Of(e)?.SavedHeaders, header, ref w);
+        });
+        variables.DefineFamily(TrailerFamily, static name =>
+        {
+            byte[] header = Encoding.ASCII.GetBytes(name.Replace('_', '-'));
+            return (e, ref w) => Header(Of(e)?.SavedTrailers, header, ref w);
         });
     }
 
@@ -149,9 +156,8 @@ internal static class ProxyVariables
         return true;
     }
 
-    private static bool Header(HttpExchange exchange, byte[] name, ref ByteWriter writer)
+    private static bool Header(ReadOnlySpan<byte> rest, byte[] name, ref ByteWriter writer)
     {
-        ReadOnlySpan<byte> rest = Of(exchange)?.SavedHeaders;
         bool found = false;
         while (rest.IndexOf((byte)'\n') is > 0 and int end)
         {

@@ -19,6 +19,9 @@ namespace NETWebServer.Upstream;
 /// </remarks>
 public sealed class Http2Client : Translator
 {
+    /// <summary>Makes one for a new connection.</summary>
+    public static readonly Func<Transport, BufferPool, Translator> Wrap = static (transport, buffers) => new Http2Client(transport, buffers);
+
     /// <summary>How much of a response may wait here for a slow client.</summary>
     private const int Window = 64 * 1024;
 
@@ -28,7 +31,7 @@ public sealed class Http2Client : Translator
     private const int MaxHeaders = 200;
     private const int MaxContinuations = 16;
 
-    /// <summary>A server that sends so many frames without a purpose during one request is broken.</summary>
+    /// <summary>A server that sends so many frames without a purpose in one minute is broken.</summary>
     private const int MaxIdleFrames = 10_000;
 
     private const int MaxControlBytes = 8 * 1024;
@@ -51,6 +54,7 @@ public sealed class Http2Client : Translator
     private bool _blockEnds;
     private int _continuations;
     private int _idleFrames;
+    private long _idleFramesSince = Environment.TickCount64;
     private bool _haveSettings;
     private int _receiveWindow = Http2Defaults.WindowSize;
     private int _unacknowledged;
@@ -62,6 +66,9 @@ public sealed class Http2Client : Translator
     private bool _haveHead;
     private bool _remoteEnded;
     private bool _localEnded = true;
+
+    // Set if the server did not want the rest of the request, so that our side of the stream never ended.
+    private bool _sendCut;
     private bool _streamFailed;
     private bool _isChunked;
     private long _expected;
@@ -73,9 +80,10 @@ public sealed class Http2Client : Translator
 
     // --- The connection ---
     private bool _broken;
+    private bool _sendBroken;
     private bool _goingAway;
     private bool _disposed;
-    private bool _readerEnded;
+    private bool _readerEnded = true;
 
     // --- What is sent ---
     private byte[] _control = new byte[128];
@@ -102,21 +110,24 @@ public sealed class Http2Client : Translator
     {
         _buffers = buffers;
         _isSecure = inner is TlsClientTransport;
-        if (inner is TlsClientTransport { IsHttp2: false })
+    }
+
+    public override string? Start()
+    {
+        if (Inner is TlsClientTransport { IsHttp2: false })
         {
-            Problem = "it does not speak HTTP/2 over TLS";
-            _broken = true;
-            _readerEnded = true;
-            return;
+            return "it does not speak HTTP/2 over TLS";
         }
 
-        inner.AllowBothDirections();
+        Inner.AllowBothDirections();
+        _readerEnded = false;
         _control = [.. Http2Defaults.Preface];
         _controlLength = _control.Length;
         Span<byte> settings = QueueControl(12, Http2FrameType.Settings, Http2Flags.None, 0);
         WriteSetting(settings, Http2Setting.EnablePush, 0);
         WriteSetting(settings[6..], Http2Setting.InitialWindowSize, Window);
         _ = ReadAsync();
+        return null;
     }
 
     public override bool IsCgi => false;
@@ -128,8 +139,19 @@ public sealed class Http2Client : Translator
             lock (_gate)
             {
                 // The end of the stream may still come, in a frame of its own. It is ignored then.
-                return !_broken && !_goingAway && !_streamFailed && _localEnded && _haveHead && _data.Length == 0 && !_isWaiting
+                return !_broken && !_sendBroken && !_goingAway && !_streamFailed && !_sendCut && _localEnded && _haveHead && _data.Length == 0 && !_isWaiting
                     && _stream < int.MaxValue - 4;
+            }
+        }
+    }
+
+    public override bool HasFullAnswer
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _remoteEnded;
             }
         }
     }
@@ -213,7 +235,8 @@ public sealed class Http2Client : Translator
             int count;
             lock (_gate)
             {
-                count = Give(buffer.Span);
+                // After the end of the connection the buffer may belong to somebody else already.
+                count = _disposed ? 0 : Give(buffer.Span);
                 if (count == 0 && (_allGiven || _broken || _streamFailed || (_remoteEnded && _textStart == _text.Length && _data.Length == 0)))
                 {
                     return _allGiven || (_remoteEnded && !_streamFailed) ? default : Failed;
@@ -325,6 +348,7 @@ public sealed class Http2Client : Translator
             _haveHead = false;
             _remoteEnded = false;
             _localEnded = false;
+            _sendCut = false;
             _streamFailed = false;
             _isChunked = false;
             _text = [];
@@ -333,7 +357,6 @@ public sealed class Http2Client : Translator
             _chunkOpen = false;
             _allGiven = false;
             _trailers = [];
-            _idleFrames = 0;
             WasRefused = false;
             _streamWindow = Window;
             _streamUnacknowledged = 0;
@@ -424,8 +447,9 @@ public sealed class Http2Client : Translator
         ValueTask<bool> written = default;
         lock (_gate)
         {
-            if (_broken || _streamFailed)
+            if (_broken || _sendBroken || _streamFailed || _remoteEnded)
             {
+                _sendCut = true;
                 _headPending = false;
                 return false;
             }
@@ -453,7 +477,7 @@ public sealed class Http2Client : Translator
     {
         lock (_gate)
         {
-            if (_pumping || _broken || !HasWork)
+            if (_pumping || _broken || _sendBroken || !HasWork)
             {
                 return;
             }
@@ -505,8 +529,8 @@ public sealed class Http2Client : Translator
                     lock (_gate)
                     {
                         _pumping = false;
-                        _streamFailed |= !_remoteEnded && !_haveHead;
-                        Break();
+                        _sendBroken = true;
+                        StopSending();
                         free = MustFree();
                     }
 
@@ -746,6 +770,12 @@ public sealed class Http2Client : Translator
                 string? problem;
                 lock (_gate)
                 {
+                    if (Environment.TickCount64 - _idleFramesSince > 60_000)
+                    {
+                        _idleFramesSince = Environment.TickCount64;
+                        _idleFrames = 0;
+                    }
+
                     problem = Process();
                     if (problem is null && (_idleFrames > MaxIdleFrames || _controlLength > MaxControlBytes))
                     {
@@ -773,8 +803,6 @@ public sealed class Http2Client : Translator
         {
             _readerEnded = true;
 
-            // A complete response stays usable, even if the server closed the connection right after it.
-            _streamFailed |= !_remoteEnded;
             Break();
             free = MustFree();
         }
@@ -1049,7 +1077,11 @@ public sealed class Http2Client : Translator
             }
         }
 
-        _remoteEnded = frame.Has(Http2Flags.EndStream);
+        if (frame.Has(Http2Flags.EndStream))
+        {
+            EndRemote();
+        }
+
         _readable.Set(true);
         return null;
     }
@@ -1098,18 +1130,26 @@ public sealed class Http2Client : Translator
             _textStart = 0;
         }
 
-        _remoteEnded = _blockEnds;
+        if (_blockEnds)
+        {
+            EndRemote();
+        }
+
         _readable.Set(true);
         return null;
+    }
+
+    /// <summary>The answer is complete, so the server does not need the rest of the request.</summary>
+    private void EndRemote()
+    {
+        _remoteEnded = true;
+        StopSending();
     }
 
     private void OnReset(Http2Error error)
     {
         if (_remoteEnded)
         {
-            // The answer is complete, and the server does not want the rest of the request.
-            _streamFailed |= !_localEnded || _isWaiting;
-            StopSending();
             return;
         }
 
@@ -1127,6 +1167,7 @@ public sealed class Http2Client : Translator
 
     private void StopSending()
     {
+        _sendCut |= _headPending || _endPending || !_pending.IsEmpty || !_localEnded;
         _pending = default;
         _headPending = false;
         _endPending = false;

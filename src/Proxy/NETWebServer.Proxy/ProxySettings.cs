@@ -1,5 +1,7 @@
 using System.Text;
+using NETWebServer.Core;
 using NETWebServer.Http;
+using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Upstream;
@@ -50,6 +52,15 @@ internal sealed class ProxySettings
     /// <summary>What is needed for a server that does not speak HTTP, or null.</summary>
     public AppSettings? App { get; init; }
 
+    /// <summary>Whether to speak HTTP/2 with the servers.</summary>
+    public bool IsHttp2 { get; init; }
+
+    /// <summary>Whether requests are calls of gRPC: over HTTP/2, with lines after the body, and in both directions at once.</summary>
+    public bool IsGrpc { get; init; }
+
+    /// <summary>Turns what the servers speak into HTTP/1.1, or null if they do that themselves. Always the same object for one protocol.</summary>
+    public Func<Transport, BufferPool, Translator>? Wrap => App?.Wrap ?? (IsHttp2 ? Http2Client.Wrap : null);
+
     /// <summary>How responses are stored, or null if they are not.</summary>
     public CacheSettings? Cache { get; init; }
 
@@ -96,6 +107,9 @@ internal sealed class ProxySettings
 
     /// <summary>Whether a variable shows response headers, so that they must be kept.</summary>
     public bool SavesHeaders { get; init; }
+
+    /// <summary>The same for the lines after the body.</summary>
+    public bool SavesTrailers { get; init; }
 
     public bool InterceptErrors { get; init; }
 

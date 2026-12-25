@@ -46,7 +46,8 @@ internal sealed class RequestBody : IDisposable
     /// </summary>
     /// <param name="exchange">The request.</param>
     /// <param name="folder">Where to put the file, or null to pass the body on as it comes.</param>
-    public async ValueTask PrepareAsync(HttpExchange exchange, string? folder)
+    /// <param name="wait">False to take only what is here already, for calls that go on in both directions.</param>
+    public async ValueTask PrepareAsync(HttpExchange exchange, string? folder, bool wait = true)
     {
         if (_isRead)
         {
@@ -62,14 +63,16 @@ internal sealed class RequestBody : IDisposable
         }
 
         _buffer = Rent(exchange);
-        int count;
-        while (_length < _buffer.Length && (count = await exchange.ReadBodyAsync(_buffer.Memory[_length..]).ConfigureAwait(false)) > 0)
+        bool ended = false;
+        while (_length < _buffer.Length && !ended && (wait || exchange.IsBodyReady))
         {
+            int count = await exchange.ReadBodyAsync(_buffer.Memory[_length..]).ConfigureAwait(false);
             _length += count;
+            ended = count == 0;
         }
 
         Length = exchange.RequestContentLength;
-        if (_length < _buffer.Length || Length == _length)
+        if (ended || Length == _length)
         {
             Kind = BodyKind.Memory;
             Length = _length;

@@ -6,6 +6,7 @@
     <ProjectReference Include="../../src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
     <ProjectReference Include="../../src/Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
     <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
+    <ProjectReference Include="../../src/Protocols/NETWebServer.Protocols.Http2/NETWebServer.Protocols.Http2.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
     <ProjectReference Include="../../src/Http/NETWebServer.Http/NETWebServer.Http.csproj" />
@@ -19,6 +20,7 @@
     <None Include="nginx-balancing.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../NETWebServer.Http.Server.Tests/TestServer.cs" Link="TestServer.cs" />
     <Compile Include="../NETWebServer.Http.Server.Tests/LocalTraffic.cs" Link="LocalTraffic.cs" />
+    <Compile Include="../NETWebServer.Http.Server.Tests/Http2RawClient.cs" Link="Http2RawClient.cs" />
     <Compile Include="../NETWebServer.Http.Features.Tests/Certificates.cs" Link="Certificates.cs" />
   </ItemGroup>
 </Project>

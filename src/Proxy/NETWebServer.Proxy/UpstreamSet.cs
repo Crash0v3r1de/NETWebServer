@@ -320,6 +320,11 @@ internal sealed record ProxyTarget(bool IsSecure, string Host, int Port, string 
     public static ProxyTarget? ParseServer(string text, bool isSecure) =>
         Parse((isSecure ? "https://" : "http://") + text) is { Uri: "" } target ? target : null;
 
+    /// <summary>The same for gRPC, where <c>grpcs://</c> means TLS and <c>grpc://</c> can be left out.</summary>
+    public static ProxyTarget? ParseGrpc(string text) =>
+        text.StartsWith("grpcs://", StringComparison.OrdinalIgnoreCase) ? ParseServer(text[8..], isSecure: true)
+        : ParseServer(text.StartsWith("grpc://", StringComparison.OrdinalIgnoreCase) ? text[7..] : text, isSecure: false);
+
     /// <summary>The address, if the host is an IP address and not a name.</summary>
     public static EndPoint? TryParseAddress(string host, int port)
     {

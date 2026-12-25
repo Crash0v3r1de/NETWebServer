@@ -9,6 +9,9 @@ public sealed record HealthCheckSettings
     /// <summary>The path to ask for, or null to only open a connection.</summary>
     public string? Uri { get; init; }
 
+    /// <summary>Asks the health service of gRPC about this service, or about the server as a whole if it is empty. Null means HTTP/1.1.</summary>
+    public string? GrpcService { get; init; }
+
     /// <summary>The Host header. Null uses the name of the server.</summary>
     public string? Host { get; init; }
 

@@ -69,6 +69,9 @@ public sealed class Peer
 
     internal bool IsHealthy { get; set; }
 
+    /// <summary>Whether the result of a health check is known. Only a mandatory one can begin badly, and must then be told once.</summary>
+    internal bool IsChecked { get; set; }
+
     /// <summary>Checks in a row that say something else than <see cref="IsHealthy"/>.</summary>
     internal int OppositeChecks { get; set; }
 

@@ -66,6 +66,7 @@ internal sealed class Http2Exchange : HttpExchange
     public long WriteProgress;
     public long ReadDeadline;
     public bool ReadTimedOut;
+    public bool IsReadingStopped;
     public long BodyReceived;
 
     public readonly ReceivedData Input = new();
@@ -164,6 +165,7 @@ internal sealed class Http2Exchange : HttpExchange
         WriteProgress = 0;
         ReadDeadline = long.MaxValue;
         ReadTimedOut = false;
+        IsReadingStopped = false;
         BodyReceived = 0;
         RejectStatus = 0;
         OwesContinue = false;
@@ -210,6 +212,14 @@ internal sealed class Http2Exchange : HttpExchange
     }
 
     public override bool IsClientGone => Volatile.Read(ref IsGone);
+
+    public override bool CanReadWhileWriting => true;
+
+    public override bool CanSendTrailers => true;
+
+    public override bool IsBodyReady => _session!.IsBodyReady(this);
+
+    public override void StopReadingBody() => _session!.StopReading(this);
 
     public override ValueTask<int> ReadBodyAsync(Memory<byte> buffer) =>
         buffer.IsEmpty ? throw new ArgumentException("The buffer is empty.", nameof(buffer)) : _session!.ReadBodyAsync(this, buffer);
@@ -301,7 +311,7 @@ internal sealed class Http2Exchange : HttpExchange
                 throw new InvalidOperationException("The response body is longer than its declared length.");
             }
 
-            end |= BodyBytesQueued + data.Length == declared;
+            end |= !HasTrailers && BodyBytesQueued + data.Length == declared;
         }
 
         BodyBytesQueued += data.Length;

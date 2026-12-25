@@ -26,6 +26,9 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     private const long LingerMs = 5000;
 
+    /// <summary>How long to wait for the client to confirm that it opens no more streams.</summary>
+    private const long RetireMs = 1000;
+
     private const long Never = long.MaxValue;
 
     /// <summary>Memory for the table of headers and the session itself.</summary>
@@ -50,6 +53,8 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     /// <summary>A GOAWAY frame was queued. No request is accepted any more.</summary>
     private bool _closing;
+    private bool _retiring;
+    private int _finalStream = int.MaxValue;
 
     /// <summary>The client broke the rules. What it sends is dropped.</summary>
     private bool _failed;
@@ -59,6 +64,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     private long _armedFor = Never;
     private long _idleDeadline = Never;
+    private long _retireDeadline = Never;
     private long _headDeadline = Never;
     private long _sendDeadline = Never;
     private long _lingerDeadline = Never;
@@ -80,7 +86,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
     {
         lock (_gate)
         {
-            GoAway(Http2Error.None);
+            Retire();
         }
 
         StartPump();
@@ -229,7 +235,7 @@ internal sealed partial class Http2Session : ITimeoutHandler
                 }
             }
 
-            if (_running == 0 && !_closing)
+            if (_running == 0 && !_closing && !_retiring)
             {
                 _idleDeadline = Now + Server.KeepAliveTimeoutMs;
                 ArmTimer(_idleDeadline);
@@ -318,6 +324,27 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
     // --- Closing and time limits ---
 
+    /// <summary>
+    /// Ends the connection without losing requests that are on their way: the client is told to open no more
+    /// streams, and the last one is named after it had time to read that (RFC 9113, 6.8).
+    /// </summary>
+    private void Retire()
+    {
+        if (_closing || _retiring)
+        {
+            return;
+        }
+
+        _retiring = true;
+        _idleDeadline = Never;
+        QueueGoAway(Http2Error.None, int.MaxValue);
+        RetirePing.CopyTo(QueueControl(8, Http2FrameType.Ping, Http2Flags.None, 0));
+        _retireDeadline = Now + RetireMs;
+        ArmTimer(_retireDeadline);
+    }
+
+    private static ReadOnlySpan<byte> RetirePing => "goodbye!"u8;
+
     /// <summary>Accepts no more requests. The connection ends after those in progress.</summary>
     private void GoAway(Http2Error error)
     {
@@ -328,7 +355,9 @@ internal sealed partial class Http2Session : ITimeoutHandler
 
         _closing = true;
         _idleDeadline = Never;
-        QueueGoAway(error);
+        _retireDeadline = Never;
+        _finalStream = _lastStream;
+        QueueGoAway(error, _lastStream);
     }
 
     /// <summary>Ends the connection because of what the client sent.</summary>
@@ -354,7 +383,8 @@ internal sealed partial class Http2Session : ITimeoutHandler
             }
 
             _streams.Clear();
-            QueueGoAway(error);
+            _finalStream = _lastStream;
+            QueueGoAway(error, _lastStream);
         }
 
         StartPump();
@@ -391,12 +421,12 @@ internal sealed partial class Http2Session : ITimeoutHandler
                 failed = true;
             }
 
-            if (_idleDeadline <= now)
+            if (_idleDeadline <= now || _retireDeadline <= now)
             {
                 GoAway(Http2Error.None);
             }
 
-            long next = Math.Min(Math.Min(_sendDeadline, _lingerDeadline), Math.Min(_headDeadline, _idleDeadline));
+            long next = Math.Min(Math.Min(_sendDeadline, _lingerDeadline), Math.Min(_headDeadline, Math.Min(_idleDeadline, _retireDeadline)));
             Http2Exchange? late = null;
             foreach (Http2Exchange exchange in _streams.Values)
             {

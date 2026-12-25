@@ -4,11 +4,11 @@ using NETWebServer.Php.Contracts;
 
 namespace NETWebServer.Proxy;
 
-/// <summary>Passes requests to other servers: <c>proxy_pass</c>, <c>fastcgi_pass</c>, <c>uwsgi_pass</c>,
-/// <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c>, <c>php_pool</c> and what belongs to them.</summary>
+/// <summary>Passes requests to other servers: <c>proxy_pass</c>, <c>grpc_pass</c>, <c>fastcgi_pass</c>,
+/// <c>uwsgi_pass</c>, <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c>, <c>php_pool</c> and what belongs to them.</summary>
 public sealed class ProxyFeature : IHttpFeature
 {
-    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. PhpPoolSettings.Directives, .. UpstreamConfig.Directives, .. HealthMatch.Directives, .. ResolverConfig.Directives];
+    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. GrpcConfig.Directives, .. AppConfig.AppDirectives, .. PhpPoolSettings.Directives, .. UpstreamConfig.Directives, .. HealthMatch.Directives, .. ResolverConfig.Directives];
 
     public void UseDocument(ConfigDocument document, ConfigScope root)
     {
@@ -23,6 +23,7 @@ public sealed class ProxyFeature : IHttpFeature
         ArgumentNullException.ThrowIfNull(root);
         root.Inherit<ResolverConfig>();
         root.Inherit<ProxyConfig>();
+        root.Inherit<GrpcConfig>();
         root.Inherit<FastCgiConfig>();
         root.Inherit<UwsgiConfig>();
         root.Inherit<ScgiConfig>();
@@ -118,5 +119,5 @@ public sealed class ProxyFeature : IHttpFeature
     }
 
     private static IEnumerable<ProxyConfig> Protocols(ConfigScope scope) =>
-        [scope.Get<ProxyConfig>(), scope.Get<FastCgiConfig>(), scope.Get<UwsgiConfig>(), scope.Get<ScgiConfig>(), scope.Get<MemcachedConfig>()];
+        [scope.Get<ProxyConfig>(), scope.Get<GrpcConfig>(), scope.Get<FastCgiConfig>(), scope.Get<UwsgiConfig>(), scope.Get<ScgiConfig>(), scope.Get<MemcachedConfig>()];
 }

@@ -239,37 +239,52 @@ public sealed class UpstreamGroup : IDisposable
     internal void Report(Peer peer, string? problem)
     {
         HealthCheckSettings check = _settings.HealthCheck!;
-        List<(Waiter, Peer)>? served;
+        List<(Waiter, Peer)>? served = null;
         lock (_lock)
         {
             bool isGood = problem is null;
+            bool isFirst = !peer.IsChecked;
+            peer.IsChecked = true;
             if (isGood == peer.IsHealthy)
             {
                 peer.OppositeChecks = 0;
-                return;
+                if (!isFirst || isGood)
+                {
+                    return;
+                }
             }
-
-            if (++peer.OppositeChecks < (isGood ? check.Passes : check.Fails))
+            else if (!TryChange(peer, isGood, check))
             {
                 return;
             }
-
-            peer.OppositeChecks = 0;
-            peer.IsHealthy = isGood;
-            if (isGood)
+            else
             {
-                // The checks have the last word, so older failures are forgotten.
-                long now = Environment.TickCount64;
-                peer.Fails = 0;
-                peer.EffectiveWeight = peer.Server.Weight;
-                StartSlowly(peer, now);
+                served = ServeQueue(Environment.TickCount64);
             }
-
-            served = ServeQueue(Environment.TickCount64);
         }
 
         served?.ForEach(s => s.Item1.Finish(Services.Timers, s.Item2));
         Tell(problem is null ? LogLevel.Notice : LogLevel.Error, peer, problem is null ? "has passed its health check and is used" : $"is not used, because it failed its health check: {problem}");
+    }
+
+    private bool TryChange(Peer peer, bool isGood, HealthCheckSettings check)
+    {
+        if (++peer.OppositeChecks < (isGood ? check.Passes : check.Fails))
+        {
+            return false;
+        }
+
+        peer.OppositeChecks = 0;
+        peer.IsHealthy = isGood;
+        if (isGood)
+        {
+            // The checks have the last word, so older failures are forgotten.
+            peer.Fails = 0;
+            peer.EffectiveWeight = peer.Server.Weight;
+            StartSlowly(peer, Environment.TickCount64);
+        }
+
+        return true;
     }
 
     private void Tell(LogLevel level, Peer peer, string news) => Services.Log.Write(
