@@ -11,18 +11,20 @@ namespace NETWebServer.Http;
 /// </summary>
 public sealed class RealIpSettings : IConfigSettings
 {
-    private static readonly string[] HttpAndServer = ["http", "server"];
-
     private List<AddressRange> _trusted = [];
     private byte[]? _header;
     private bool? _recursive;
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
-        new("set_real_ip_from", HttpAndServer, 1, 1, AddTrusted) { Repeatable = true },
-        new("real_ip_header", HttpAndServer, 1, 1, SetHeader),
-        new("real_ip_recursive", HttpAndServer, 1, 1, c => c.Scope.Get<RealIpSettings>()._recursive = c.Flag(0)),
+        .. TrustDirectives("http", "server"),
+        new("real_ip_header", ["http", "server"], 1, 1, SetHeader),
+        new("real_ip_recursive", ["http", "server"], 1, 1, c => c.Scope.Get<RealIpSettings>()._recursive = c.Flag(0)),
     ];
+
+    /// <summary>The directive that names load balancers, for the given blocks.</summary>
+    public static IReadOnlyList<DirectiveSpec> TrustDirectives(params string[] contexts) =>
+        [new("set_real_ip_from", contexts, 1, 1, AddTrusted) { Repeatable = true }];
 
     /// <summary>The networks of the load balancers.</summary>
     public IReadOnlyList<AddressRange> Trusted => _trusted;

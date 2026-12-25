@@ -1,9 +1,11 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using NETWebServer.Configuration;
 using NETWebServer.Http;
 using NETWebServer.Logging;
 using NETWebServer.Platform;
+using NETWebServer.StreamProxy;
 
 namespace NETWebServer.Server;
 
@@ -63,18 +65,32 @@ internal sealed class ServerConfig
 
         var config = new ServerConfig(result);
         var errors = new List<ConfigProblem>();
-        var overflows = new Dictionary<string, AccessLogSpec>(LogFiles.Comparer);
-        using HttpConfig? tested = config.BuildHttp(
+        var overflows = new Dictionary<string, LogOverflow>(LogFiles.Comparer);
+        using HttpConfig? http = HttpConfig.Build(
+            result,
+            Features.Http,
             spec =>
             {
-                if (!overflows.TryAdd(LogFiles.Identity(spec.Path), spec) && overflows[LogFiles.Identity(spec.Path)].Overflow != spec.Overflow)
-                {
-                    errors.Add(new ConfigProblem(new ConfigLocation(path, 1, 1), $"\"{spec.Path}\" is already in use with a different \"overflow\" setting"));
-                }
-
+                CheckLog(spec.Path, spec.Overflow);
                 return null;
             },
             errors);
+        using StreamConfig? stream = StreamConfig.Build(
+            result,
+            (log, overflow) =>
+            {
+                CheckLog(log, overflow);
+                return null;
+            },
+            errors);
+        foreach (IPEndPoint address in (stream?.Listeners ?? []).Select(l => l.Address))
+        {
+            if ((http?.Listeners ?? []).Any(l => Overlap(l.Address, address)) || stream!.Listeners.Any(l => !l.Address.Equals(address) && IsAny(l.Address) && Overlap(l.Address, address)))
+            {
+                errors.Add(new ConfigProblem(result.Root.Children.First(s => s.Context == "stream").Directive!.Location, $"{address} in the \"stream\" block is already covered by another \"listen\""));
+            }
+        }
+
         if (Encoding.UTF8.GetByteCount(config.ControlSocket) > LocalSocket.MaxPathBytes)
         {
             errors.Add(new ConfigProblem(
@@ -84,6 +100,19 @@ internal sealed class ServerConfig
 
         problems = errors;
         return errors.Count == 0 ? config : null;
+
+        void CheckLog(string log, LogOverflow overflow)
+        {
+            if (!overflows.TryAdd(LogFiles.Identity(log), overflow) && overflows[LogFiles.Identity(log)] != overflow)
+            {
+                errors.Add(new ConfigProblem(new ConfigLocation(path, 1, 1), $"\"{log}\" is already in use with a different \"overflow\" setting"));
+            }
+        }
+
+        static bool IsAny(IPEndPoint address) => address.Address.Equals(IPAddress.Any) || address.Address.Equals(IPAddress.IPv6Any);
+
+        static bool Overlap(IPEndPoint one, IPEndPoint other) =>
+            one.Port != 0 && one.Port == other.Port && one.AddressFamily == other.AddressFamily && (IsAny(one) || IsAny(other) || one.Equals(other));
     }
 
     /// <summary>Builds the request settings for real use, with open logs. Returns null without a <c>http</c> block.</summary>
@@ -91,7 +120,7 @@ internal sealed class ServerConfig
     public HttpConfig? BuildHttp(Func<AccessLogSpec, AccessLog> openLog)
     {
         var errors = new List<ConfigProblem>();
-        HttpConfig? http = BuildHttp(openLog, errors);
+        HttpConfig? http = HttpConfig.Build(Result, Features.Http, openLog, errors);
         if (errors.Count > 0)
         {
             http?.Dispose();
@@ -101,8 +130,14 @@ internal sealed class ServerConfig
         return http;
     }
 
-    private HttpConfig? BuildHttp(Func<AccessLogSpec, AccessLog?> openLog, List<ConfigProblem> errors) =>
-        HttpConfig.Build(Result, Features.Http, openLog, errors);
+    /// <summary>The same for the <c>stream</c> block.</summary>
+    /// <exception cref="ConfigException">Something has changed since the check.</exception>
+    public StreamConfig? BuildStream(Func<string, LogOverflow, LogChannel> openLog)
+    {
+        var errors = new List<ConfigProblem>();
+        StreamConfig? stream = StreamConfig.Build(Result, openLog, errors);
+        return errors.Count == 0 ? stream : throw new ConfigException(errors[0]);
+    }
 
     private static string FingerprintOf(ConfigDocument document)
     {

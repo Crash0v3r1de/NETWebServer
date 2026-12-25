@@ -61,7 +61,7 @@ public sealed class HttpCoreSettings : IConfigSettings
         new("satisfy", All, 1, 1, SetSatisfy),
         new("error_page", All, 2, 64, SetErrorPage) { Repeatable = true },
         new("access_log", All, 1, 4, SetAccessLog) { Repeatable = true },
-        .. TlsSettings.Directives,
+        .. TlsSettings.DirectivesFor(HttpAndServer),
         .. RealIpSettings.Directives,
     ];
 
@@ -217,10 +217,19 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     private static void SetListen(DirectiveContext c)
     {
+        if (ReadListen(c) is { } listen)
+        {
+            Of(c).Listens.Add(listen);
+        }
+    }
+
+    /// <summary>Reads a <c>listen</c> line. Returns null after an error.</summary>
+    internal static ListenSpec? ReadListen(DirectiveContext c)
+    {
         if (!TryParseAddress(c.Arg(0), out IPEndPoint? address))
         {
             c.Error(0, $"invalid address \"{c.Arg(0)}\" in \"listen\"; use a port, an IP address with a port, or [IPv6]:port");
-            return;
+            return null;
         }
 
         bool isDefault = false;
@@ -250,11 +259,11 @@ public sealed class HttpCoreSettings : IConfigSettings
             else
             {
                 c.Error(i, option is "http2" ? "HTTP/2 is turned on with \"http2 on;\" in the server block" : option is "quic" ? $"\"{option}\" is not supported yet" : $"invalid \"listen\" parameter \"{option}\"");
-                return;
+                return null;
             }
         }
 
-        Of(c).Listens.Add(new ListenSpec(address!, isDefault, ssl, backlog, c.Directive.Location, proxyProtocol));
+        return new ListenSpec(address!, isDefault, ssl, backlog, c.Directive.Location, proxyProtocol);
     }
 
     internal static bool TryParseAddress(string text, out IPEndPoint? address)
@@ -427,90 +436,33 @@ public sealed class HttpCoreSettings : IConfigSettings
 
     private static void SetLogFormat(DirectiveContext c)
     {
-        string name = c.Arg(0);
-        int first = 1;
-        LogEscaping escaping = LogEscaping.Text;
-        if (c.Arg(1).StartsWith("escape=", StringComparison.Ordinal))
+        if (LogDirectives.ReadFormat(c, out LogEscaping escaping) is not { } text)
         {
-            first = 2;
-            switch (c.Arg(1))
-            {
-                case "escape=default":
-                    break;
-                case "escape=json":
-                    escaping = LogEscaping.Json;
-                    break;
-                default:
-                    // "escape=none" exists in nginx, but lets clients forge log entries.
-                    c.Error(1, "\"escape\" must be \"default\" or \"json\"");
-                    return;
-            }
-        }
-
-        if (c.ArgCount == first)
-        {
-            c.Error("the format is missing");
             return;
         }
 
-        LogFormat? format = LogFormat.Compile(string.Concat(c.Directive.Args.Skip(first).Select(a => a.Value)), escaping, out string? error,
+        LogFormat? format = LogFormat.Compile(text, escaping, out string? error,
             variable => HttpVariables.Of(c.Scope).Reference(variable, c.Directive.Location, out _));
         if (format is null)
         {
-            c.Error(first, error!);
+            c.Error(error!);
         }
-        else if (name == "combined" || !Of(c)._formats.TryAdd(name, format))
+        else if (c.Arg(0) == "combined" || !Of(c)._formats.TryAdd(c.Arg(0), format))
         {
-            c.Error(0, $"log format \"{name}\" already exists");
+            c.Error(0, $"log format \"{c.Arg(0)}\" already exists");
         }
     }
 
     private static void SetAccessLog(DirectiveContext c)
     {
         HttpCoreSettings settings = Of(c);
-        if (c.Arg(0) == "off")
+        if (LogDirectives.IsOff(c, settings._accessLogs is not null, ref settings._accessLogOff) || LogDirectives.ReadTarget(c) is not { } target)
         {
-            if (c.ArgCount > 1 || settings._accessLogs is not null)
-            {
-                c.Error("\"access_log off\" cannot be combined with other logs or parameters");
-            }
-
-            settings._accessLogOff = true;
             return;
-        }
-
-        if (settings._accessLogOff)
-        {
-            c.Error("the access log is already off here");
-            return;
-        }
-
-        string name = "combined";
-        LogOverflow overflow = LogOverflow.Drop;
-        ValueTemplate? condition = null;
-        for (int i = 1; i < c.ArgCount; i++)
-        {
-            switch (c.Arg(i))
-            {
-                case var test when test.StartsWith("if=", StringComparison.Ordinal):
-                    condition = ValueTemplate.Compile(test[3..], c, i);
-                    break;
-                case "overflow=drop":
-                    break;
-                case "overflow=wait":
-                    overflow = LogOverflow.Wait;
-                    break;
-                case var other when i == 1:
-                    name = other;
-                    break;
-                default:
-                    c.Error(i, $"invalid \"access_log\" parameter \"{c.Arg(i)}\"");
-                    return;
-            }
         }
 
         LogFormat? format = null;
-        if (name == "combined")
+        if (target.Format is null or "combined")
         {
             format = LogFormat.Compile(LogFormat.Combined, LogEscaping.Text, out _);
         }
@@ -518,27 +470,17 @@ public sealed class HttpCoreSettings : IConfigSettings
         {
             for (ConfigScope? scope = c.Scope; scope is not null && format is null; scope = scope.Outer)
             {
-                scope.Get<HttpCoreSettings>()._formats.TryGetValue(name, out format);
+                scope.Get<HttpCoreSettings>()._formats.TryGetValue(target.Format, out format);
             }
         }
 
         if (format is null)
         {
-            c.Error($"unknown log format \"{name}\"; \"log_format\" must come before it is used");
+            c.Error($"unknown log format \"{target.Format}\"; \"log_format\" must come before it is used");
             return;
         }
 
-        string target = c.Arg(0);
-        if (!SyslogAddress.IsOne(target))
-        {
-            target = c.Document.ResolvePath(target);
-        }
-        else if (SyslogAddress.Parse(target, out string? problem) is null)
-        {
-            c.Error(0, problem!);
-            return;
-        }
-
-        (settings._accessLogs ??= []).Add(new AccessLogSpec(target, format, overflow, condition));
+        ValueTemplate? condition = target.Condition is null ? null : ValueTemplate.Compile(target.Condition, c, 0);
+        (settings._accessLogs ??= []).Add(new AccessLogSpec(target.Path, format, target.Overflow, condition));
     }
 }

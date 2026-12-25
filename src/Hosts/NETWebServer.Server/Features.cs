@@ -7,6 +7,7 @@ using NETWebServer.Http.Metrics;
 using NETWebServer.Http.Rewrite;
 using NETWebServer.Http.StaticFiles;
 using NETWebServer.Proxy;
+using NETWebServer.StreamProxy;
 
 namespace NETWebServer.Server;
 
@@ -33,5 +34,6 @@ internal static class Features
         .. MainSettings.Directives,
         .. HttpCoreSettings.Directives,
         .. Http.SelectMany(f => f.Directives),
+        .. StreamConfig.Directives,
     ];
 }

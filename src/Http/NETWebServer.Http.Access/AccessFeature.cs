@@ -84,7 +84,7 @@ public sealed class AccessFeature : IHttpFeature
         }
 
         AddressRules rules = location.Get<AddressRules>();
-        if (rules.Rules.Count > 0)
+        if (!rules.IsEmpty)
         {
             handlers.AddRule(new AddressHandler(rules));
         }

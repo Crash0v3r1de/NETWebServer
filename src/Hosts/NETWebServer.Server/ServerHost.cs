@@ -7,6 +7,7 @@ using NETWebServer.Http.Server;
 using NETWebServer.Logging;
 using NETWebServer.Net;
 using NETWebServer.Platform;
+using NETWebServer.StreamProxy;
 
 namespace NETWebServer.Server;
 
@@ -214,8 +215,8 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         DeletePidFile(_pidFile);
         _log.Write(LogLevel.Notice, LogEvent.Stopped, "stopped");
         _audit?.Dispose();
-        _running!.Http?.Dispose();
-        _retired.ForEach(r => r.Http?.Dispose());
+        _running!.DisposeSettings();
+        _retired.ForEach(r => r.DisposeSettings());
     }
 
     /// <summary>Loads the configuration again. If anything is wrong the old one stays, and the reasons are returned.</summary>
@@ -268,6 +269,8 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
     private string? Apply(ServerConfig config, ServerLogs.LogSet logs)
     {
         HttpConfig? http = null;
+        StreamConfig? stream = null;
+        List<Address> addresses;
         var added = new List<Front>();
         ControlServer? control = null;
         AuditLog? audit = null;
@@ -277,9 +280,16 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         {
             http = config.BuildHttp(logs.OpenAccessLog);
             http?.Activate(_services);
-            foreach (HttpListenerSettings settings in (http?.Listeners ?? []).Where(l => FindFront(l.Address) is null))
+            stream = config.BuildStream(logs.OpenAccessChannel);
+            stream?.Activate(_services);
+            addresses =
+            [
+                .. (http?.Listeners ?? []).Select(l => new Address(l.Address, l.Backlog, l)),
+                .. (stream?.Listeners ?? []).Select(l => new Address(l.Address, l.Backlog, l)),
+            ];
+            foreach (Address address in addresses.Where(a => !_fronts.Exists(f => f.Configured.Equals(a.EndPoint))))
             {
-                added.Add(OpenFront(settings));
+                added.Add(new Front(this, address));
             }
 
             if (config.ControlSocket.Length > 0 && config.ControlSocket != _control?.Path)
@@ -314,6 +324,7 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
                 control?.Dispose();
                 audit?.Dispose();
                 http?.Dispose();
+                stream?.Dispose();
             }
         }
 
@@ -324,9 +335,12 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
 
         logs.Commit(_log);
         _budget.Limit = config.Main.MemoryBudget!.Value;
-        _connections.SetLimits(config.Main.Connections!.Value, http?.ConnectionsPerClient ?? 0, http is null ? null : http.IsTrustedProxy);
+        _connections.SetLimits(
+            config.Main.Connections!.Value,
+            PerClient(http, stream),
+            client => http?.IsTrustedProxy(client) == true || stream?.IsTrustedProxy(client) == true);
         CheckOpenFiles(config);
-        ChangeFronts(http?.Listeners ?? [], added);
+        ChangeFronts(addresses, added);
         if (control is not null || config.ControlSocket.Length == 0)
         {
             _control?.Dispose();
@@ -352,41 +366,32 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
             _retireDelay = FirstRetireDelay;
         }
 
-        _running = new Running(config, logs, http);
-        _metrics.Applied(http);
+        _running = new Running(config, logs, http, stream);
+        _metrics.Applied(http, stream);
         return null;
     }
 
-    private Front? FindFront(IPEndPoint address) => _fronts.Find(f => f.Configured.Equals(address));
+    /// <summary>The larger limit of the two blocks, because the connections of a client are counted together. Zero means none.</summary>
+    private static int PerClient(HttpConfig? http, StreamConfig? stream) =>
+        http?.ConnectionsPerClient == 0 || stream?.ConnectionsPerClient == 0
+            ? 0
+            : Math.Max(http?.ConnectionsPerClient ?? 0, stream?.ConnectionsPerClient ?? 0);
 
-    private Front OpenFront(HttpListenerSettings settings)
-    {
-        var endpoint = new Http1Endpoint(settings, _pipeline, _services, _timers, Program.Version.Split('+')[0]);
-        try
-        {
-            return new Front(settings.Address, settings.Backlog, new Listener(settings.Address, settings.Backlog, _connections, endpoint.Create, this), endpoint);
-        }
-        catch (SocketException e)
-        {
-            throw new IOException($"cannot listen on {settings.Address}: {e.Message}", e);
-        }
-    }
-
-    private void ChangeFronts(IReadOnlyList<HttpListenerSettings> listeners, List<Front> added)
+    private void ChangeFronts(List<Address> addresses, List<Front> added)
     {
         foreach (Front front in _fronts.ToList())
         {
-            if (listeners.FirstOrDefault(l => l.Address.Equals(front.Configured)) is not { } settings)
+            if (addresses.Find(a => a.EndPoint.Equals(front.Configured)) is not { } address)
             {
                 front.Listener.Dispose();
-                front.Endpoint.Close();
+                front.Close();
                 _fronts.Remove(front);
                 _log.Write(LogLevel.Notice, LogEvent.ListeningEnded, $"no longer listening on {front.Listener.Address}");
                 continue;
             }
 
-            front.Endpoint.Update(settings);
-            if (settings.Backlog != front.Backlog)
+            front.Update(address.Settings);
+            if (address.Backlog != front.Backlog)
             {
                 _log.Write(LogLevel.Warning, LogEvent.ConfigurationWarning, $"the new \"backlog\" of {front.Configured} takes effect after a restart");
             }
@@ -407,10 +412,10 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         // A long download may keep one for hours, so look less and less often.
         _retireDelay = _retireDelay * 2 < LastRetireDelay ? _retireDelay * 2 : LastRetireDelay;
         HashSet<object> used = _connections.CollectSettingsInUse();
-        foreach (Running old in _retired.Where(r => r.Http is null || (!r.Http.IsInUse && !r.Http.Listeners.Any(used.Contains))).ToList())
+        foreach (Running old in _retired.Where(r => !r.IsInUse(used)).ToList())
         {
             _retired.Remove(old);
-            old.Http?.Dispose();
+            old.DisposeSettings();
             old.Logs.Dispose();
         }
     }
@@ -555,13 +560,82 @@ internal sealed class ServerHost : IDisposable, IListenerEvents
         }
     }
 
-    /// <summary>One address that the server listens on.</summary>
-    /// <param name="Configured">As written in the configuration. The port may be 0.</param>
-    /// <param name="Backlog">The queue length it was opened with.</param>
-    /// <param name="Listener">Accepts the connections.</param>
-    /// <param name="Endpoint">Serves them.</param>
-    private sealed record Front(IPEndPoint Configured, int Backlog, Listener Listener, Http1Endpoint Endpoint);
+    /// <summary>An address in a configuration.</summary>
+    /// <param name="EndPoint">As written in the configuration. The port may be 0.</param>
+    /// <param name="Backlog">The length of the queue.</param>
+    /// <param name="Settings">For HTTP or for a TCP proxy.</param>
+    private sealed record Address(IPEndPoint EndPoint, int Backlog, object Settings);
+
+    /// <summary>One address that the server listens on. A reload can change what it is for.</summary>
+    private sealed class Front
+    {
+        private readonly ServerHost _host;
+        private volatile object _endpoint;
+
+        /// <exception cref="IOException">The address cannot be used.</exception>
+        public Front(ServerHost host, Address address)
+        {
+            _host = host;
+            _endpoint = Create(address.Settings);
+            Configured = address.EndPoint;
+            Backlog = address.Backlog;
+            try
+            {
+                Listener = new Listener(address.EndPoint, address.Backlog, host._connections, Accept, host);
+            }
+            catch (SocketException e)
+            {
+                throw new IOException($"cannot listen on {address.EndPoint}: {e.Message}", e);
+            }
+        }
+
+        public IPEndPoint Configured { get; }
+
+        /// <summary>The length of the queue that it was opened with.</summary>
+        public int Backlog { get; }
+
+        public Listener Listener { get; }
+
+        public void Update(object settings)
+        {
+            switch (_endpoint, settings)
+            {
+                case (Http1Endpoint http, HttpListenerSettings next):
+                    http.Update(next);
+                    break;
+                case (StreamEndpoint stream, StreamListenerSettings next):
+                    stream.Update(next);
+                    break;
+                default:
+                    object old = _endpoint;
+                    _endpoint = Create(settings);
+                    (old as Http1Endpoint)?.Close();
+                    break;
+            }
+        }
+
+        /// <summary>Lets HTTP connections end after their current request. A TCP session goes on until it ends by itself.</summary>
+        public void Close() => (_endpoint as Http1Endpoint)?.Close();
+
+        private Connection Accept(Transport transport) =>
+            _endpoint is Http1Endpoint http ? http.Create(transport) : ((StreamEndpoint)_endpoint).Create(transport);
+
+        private object Create(object settings) => settings is HttpListenerSettings http
+            ? new Http1Endpoint(http, _host._pipeline, _host._services, _host._timers, Program.Version.Split('+')[0])
+            : new StreamEndpoint((StreamListenerSettings)settings, _host._services, _host._metrics.Sessions);
+    }
 
     /// <summary>A configuration in use, and what is open only for it.</summary>
-    private sealed record Running(ServerConfig Config, ServerLogs.LogSet Logs, HttpConfig? Http);
+    private sealed record Running(ServerConfig Config, ServerLogs.LogSet Logs, HttpConfig? Http, StreamConfig? Stream)
+    {
+        /// <param name="used">Every settings object that a connection still needs.</param>
+        public bool IsInUse(HashSet<object> used) =>
+            Http?.IsInUse == true || (Http?.Listeners.Any(used.Contains) ?? false) || (Stream?.Listeners.Any(used.Contains) ?? false);
+
+        public void DisposeSettings()
+        {
+            Http?.Dispose();
+            Stream?.Dispose();
+        }
+    }
 }

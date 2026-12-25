@@ -25,6 +25,7 @@
     <NwsLayer Include="NETWebServer.Cache" Layer="4" />
     <NwsLayer Include="NETWebServer.Http.Server" Layer="5" />
     <NwsLayer Include="NETWebServer.Proxy" Layer="5" />
+    <NwsLayer Include="NETWebServer.StreamProxy" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Rewrite" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.Access" Layer="6" />
     <NwsLayer Include="NETWebServer.Http.StaticFiles" Layer="6" />

@@ -7,7 +7,7 @@ namespace NETWebServer.Proxy;
 /// <summary>The <c>resolver</c> directives of one block.</summary>
 internal sealed class ResolverConfig : IConfigSettings
 {
-    private static readonly string[] Contexts = ["http", "server", "location", "upstream"];
+    private static readonly string[] Contexts = ["http", "server", "location", "upstream", "stream", "stream/server", "stream/upstream"];
 
     private DnsResolverSettings? _servers;
     private TimeSpan? _timeout;

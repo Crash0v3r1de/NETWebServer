@@ -447,7 +447,7 @@ public sealed class HttpConfig : IDisposable
                 core.Listens.Add(new ListenSpec(new IPEndPoint(IPAddress.Any, 80), false, false, null, scope.Directive!.Location));
             }
 
-            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value, errors) : null;
+            TlsServer? tls = core.Listens.Find(l => l.Ssl) is { } secure ? scope.Get<TlsSettings>().Load(secure.Location, core.Http2!.Value ? ["h2", "http/1.1"] : ["http/1.1"], errors) : null;
             servers.Add(new BuiltServer(new ServerSettings(core, root, tree, named, handlers.ToArray(), variables, tls, usage), core, realIp));
         }
     }

@@ -16,7 +16,7 @@ http {
 | Log | Contents | When its buffers are full |
 |---|---|---|
 | `error_log` | Problems and what the server does, each with a stable number such as `E3002` | Entries are left out and counted |
-| `access_log` | One line for each request | The same, or `overflow=wait`: requests wait |
+| `access_log` | One line for each request, and in a [`stream`](tcp-proxy.md) block one for each session | The same, or `overflow=wait`: requests wait |
 | `audit_log` | Starts, reloads and commands, chained with hashes | It is written before the command is answered |
 
 - Requests never wait for the disk or the network, unless `overflow=wait` is chosen. Each log has fixed buffers in memory.

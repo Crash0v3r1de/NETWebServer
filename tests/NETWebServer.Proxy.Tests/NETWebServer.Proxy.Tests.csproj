@@ -18,6 +18,7 @@
     <ProjectReference Include="../../src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <ProjectReference Include="../../src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
     <ProjectReference Include="../../src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
+    <ProjectReference Include="../../src/Proxy/NETWebServer.StreamProxy/NETWebServer.StreamProxy.csproj" />
     <None Include="nginx-balancing.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../NETWebServer.Http.Server.Tests/TestServer.cs" Link="TestServer.cs" />
     <Compile Include="../NETWebServer.Http.Server.Tests/LocalTraffic.cs" Link="LocalTraffic.cs" />

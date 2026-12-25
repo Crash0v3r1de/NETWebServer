@@ -34,6 +34,7 @@ internal static class Targets
         ["memcached"] = Memcached,
         ["dns"] = Dns,
         ["preface"] = Preface,
+        ["client-hello"] = FirstOfTls,
         ["cache-file"] = CacheFile,
         ["cache-headers"] = CacheHeaders,
         ["config"] = Config,
@@ -167,6 +168,24 @@ internal static class Targets
         {
             ProxyHeaderStatus start = ProxyHeader.Parse(input.AsSpan(0, split), out int used, out _, out _);
             Require(start == ProxyHeaderStatus.NeedMore || (start == status && used == consumed), "a start gave another result");
+        }
+    }
+
+    private static void FirstOfTls(byte[] input, Random random)
+    {
+        ClientHelloStatus status = ClientHello.Parse(input, out ClientHello hello);
+        string name = Encoding.ASCII.GetString(hello.ServerName);
+        Require(name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_'), "a name has other characters");
+        Require(status != ClientHelloStatus.NeedMore || input.Length < ClientHello.MaxBytes, "a message never ends");
+        for (ReadOnlySpan<byte> rest = hello.Protocols; !rest.IsEmpty; rest = rest[(rest[0] + 1)..])
+        {
+            Require(rest[0] > 0 && rest[0] < rest.Length, "a protocol has no name");
+        }
+
+        foreach (int split in Splits(input, random))
+        {
+            ClientHelloStatus start = ClientHello.Parse(input.AsSpan(0, split), out ClientHello first);
+            Require(start == ClientHelloStatus.NeedMore || (start == status && first.ServerName.SequenceEqual(hello.ServerName)), "a start gave another result");
         }
     }
 

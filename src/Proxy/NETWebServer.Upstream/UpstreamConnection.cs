@@ -125,7 +125,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         && _requests < Peer.Group.Settings.RequestsPerConnection
         && Environment.TickCount64 - _openedAt < Peer.Group.Settings.MaxAge.TotalMilliseconds;
 
-    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap, EndPoint? address = null)
+    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap, EndPoint? address = null, ReadOnlyMemory<byte> preface = default)
     {
         if (!services.Budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
         {
@@ -138,6 +138,20 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         {
             services.Budget.Release(MemoryUse.Connections, BytesPerConnection);
             return new ConnectResult(null, problem, reason);
+        }
+
+        // It is short, and nothing was sent before it, so the system takes it at once.
+        while (!preface.IsEmpty)
+        {
+            IoResult sent = await transport.SendAsync(preface).ConfigureAwait(false);
+            if (!sent.Ok || sent.Bytes == 0)
+            {
+                transport.Dispose();
+                services.Budget.Release(MemoryUse.Connections, BytesPerConnection);
+                return new ConnectResult(null, UpstreamProblem.Error, "the connection was closed at once");
+            }
+
+            preface = preface[sent.Bytes..];
         }
 
         if (tls is not null)

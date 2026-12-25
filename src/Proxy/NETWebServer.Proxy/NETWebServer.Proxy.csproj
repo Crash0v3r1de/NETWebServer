@@ -13,4 +13,7 @@
     <ProjectReference Include="../NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <ProjectReference Include="../NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.StreamProxy" />
+  </ItemGroup>
 </Project>

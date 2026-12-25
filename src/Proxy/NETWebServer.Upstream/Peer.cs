@@ -113,6 +113,8 @@ public sealed class Peer
     /// For servers that do not speak HTTP: translates between their protocol and the CGI form of a
     /// response. The same function must be given to <see cref="TryTake"/>.
     /// </param>
-    public ValueTask<ConnectResult> ConnectAsync(TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap = null) =>
-        UpstreamConnection.OpenAsync(this, Group.Services, tls, tlsName, timeoutMs, wrap);
+    /// <param name="preface">Sent before everything else, also before the TLS handshake.</param>
+    public ValueTask<ConnectResult> ConnectAsync(
+        TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, BufferPool, Translator>? wrap = null, ReadOnlyMemory<byte> preface = default) =>
+        UpstreamConnection.OpenAsync(this, Group.Services, tls, tlsName, timeoutMs, wrap, preface: preface);
 }

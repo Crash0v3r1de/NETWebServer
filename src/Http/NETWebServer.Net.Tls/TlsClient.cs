@@ -26,6 +26,9 @@ public sealed record TlsClientSettings
     /// <summary>Whether to speak HTTP/2 with the server instead of HTTP/1.1.</summary>
     public bool Http2 { get; init; }
 
+    /// <summary>Whether the connection is for HTTP at all. If not, the handshake says nothing about the protocol.</summary>
+    public bool IsHttp { get; init; } = true;
+
     /// <summary>A PEM file with a certificate that proves who we are, or null.</summary>
     public string? CertificateFile { get; init; }
 
@@ -87,7 +90,7 @@ public sealed class TlsClient : IDisposable
             EnabledSslProtocols = _settings.Protocols,
             AllowRenegotiation = false,
             AllowTlsResume = _settings.AllowResume,
-            ApplicationProtocols = [_settings.Http2 ? SslApplicationProtocol.Http2 : SslApplicationProtocol.Http11],
+            ApplicationProtocols = !_settings.IsHttp ? null : [_settings.Http2 ? SslApplicationProtocol.Http2 : SslApplicationProtocol.Http11],
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             ClientCertificateContext = _context,
             RemoteCertificateValidationCallback = (_, _, chain, errors) => Check(chain, errors, problem),

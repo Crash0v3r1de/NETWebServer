@@ -17,6 +17,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
     private readonly MemoryLog _accessLog;
     private readonly HttpConfig _config;
     private readonly MemoryLog _errorLog = new(keep: true);
+    private readonly LogChannel _errors;
     private readonly TestFeature _feature = new();
 
     public TestServer(string serverSettings = "", string httpSettings = "", bool listen = true, bool keepAccessLog = true, IHttpFeature[]? extra = null, bool ssl = false, string listenOptions = "")
@@ -42,7 +43,8 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
         Budget = new MemoryBudget(256 << 20);
         Buffers = new BufferPool(Budget);
         Connections = new ConnectionTable(Budget, 10_000, 0);
-        var log = new ErrorLog(_logs.Open(_errorLog, LogOverflow.Wait, immediate: true), LogLevel.Info);
+        _errors = _logs.Open(_errorLog, LogOverflow.Wait, immediate: true);
+        var log = new ErrorLog(_errors, LogLevel.Info);
         Services = new HttpServices(Buffers, Budget, log, _timers);
         config.Activate(Services);
         Endpoint = new Http1Endpoint(config.Listeners[0], new RequestPipeline(log), Services, _timers, "1.0");
@@ -73,7 +75,7 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
 
     public string AccessLog => _accessLog.Text;
 
-    public string ErrorLog => _errorLog.Text;
+    public string ErrorLog => WrittenLog.Read(_errors, () => _errorLog.Text);
 
     public async Task<Client> ConnectAsync()
     {
@@ -150,6 +152,22 @@ internal sealed class TestServer : IAsyncDisposable, IListenerEvents
                 _text.Append(Encoding.UTF8.GetString(bytes));
             }
         }
+    }
+}
+
+/// <summary>Another thread writes the logs, so a test that looks at once could miss an entry.</summary>
+internal static class WrittenLog
+{
+    /// <summary>Returns the text once it has everything that was logged before this call.</summary>
+    public static string Read(LogChannel channel, Func<string> text)
+    {
+        string mark = $"mark-{Guid.NewGuid():N}\n";
+        if (channel.Write(Encoding.ASCII.GetBytes(mark)))
+        {
+            Assert.True(SpinWait.SpinUntil(() => text().Contains(mark, StringComparison.Ordinal), TimeSpan.FromSeconds(10)), "the log is not written");
+        }
+
+        return System.Text.RegularExpressions.Regex.Replace(text(), "mark-[0-9a-f]{32}\n", "");
     }
 }
 

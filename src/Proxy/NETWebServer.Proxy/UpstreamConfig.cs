@@ -13,6 +13,7 @@ namespace NETWebServer.Proxy;
 internal sealed class UpstreamConfig : IConfigSettings
 {
     private const string Block = "upstream";
+    private const string StreamBlock = "stream/upstream";
     private static readonly string[] Inside = [Block];
 
     /// <summary>The most places on the ring of a consistent hash, for all servers together.</summary>
@@ -61,6 +62,14 @@ internal sealed class UpstreamConfig : IConfigSettings
 
         // All requests are handled by one process, so there is nothing to share.
         new("zone", Inside, 1, 2, _ => { }),
+    ];
+
+    /// <summary>What an <c>upstream</c> in a <c>stream</c> block can have, without the ways to balance that look at requests.</summary>
+    public static IReadOnlyList<DirectiveSpec> StreamDirectives { get; } =
+    [
+        new(Block, ["stream"], 1, 1, Open) { Opens = StreamBlock, Repeatable = true },
+        .. Directives.Where(d => d.Name is "server" or "least_conn" or "random" or "circuit_breaker" or "zone").Select(d => d with { Contexts = [StreamBlock] }),
+        new("health_check", [StreamBlock], 0, 13, SetStreamHealthCheck),
     ];
 
     public void InheritFrom(IConfigSettings? outer)
@@ -187,6 +196,11 @@ internal sealed class UpstreamConfig : IConfigSettings
             return;
         }
 
+        if (c.Scope.Context == StreamBlock && target is { Port: < 0, SocketPath: null })
+        {
+            c.Error(0, $"\"{name}\" needs a port");
+        }
+
         int port = target.Port < 0 ? target.DefaultPort : target.Port;
         EndPoint? address = target.SocketPath is { } path ? new UnixDomainSocketEndPoint(path) : ProxyTarget.TryParseAddress(target.Host, port);
         var server = new UpstreamServer(name, address, target.Host, port);
@@ -235,7 +249,7 @@ internal sealed class UpstreamConfig : IConfigSettings
         Of(c)._servers.Add((server, resolve));
     }
 
-    private static void SetMethod(DirectiveContext c, BalancingMethod method)
+    internal static void SetMethod(DirectiveContext c, BalancingMethod method)
     {
         UpstreamConfig config = Of(c);
         if (config._methodLine is { } earlier)
@@ -448,6 +462,26 @@ internal sealed class UpstreamConfig : IConfigSettings
         });
         Of(c)._healthLine = c.Directive;
         Of(c)._health = check with { Uri = uri, Jitter = jitter ?? check.Interval / 10 };
+    }
+
+    private static void SetStreamHealthCheck(DirectiveContext c)
+    {
+        SetHealthCheck(c);
+        UpstreamConfig config = Of(c);
+        string? type = c.Directive.Args.Select(a => a.Value).LastOrDefault(a => a.StartsWith("type=", StringComparison.Ordinal));
+        if (type is null)
+        {
+            config._health = config._health! with { Uri = null };
+        }
+        else if (type is not ("type=tcp" or "type=http"))
+        {
+            c.Error("in a \"stream\" block the \"type\" must be \"tcp\" or \"http\"");
+        }
+
+        if (config._healthMatch is not null)
+        {
+            c.Error("\"match\" can be used only in a \"http\" block");
+        }
     }
 
     private static void SetBreaker(DirectiveContext c)

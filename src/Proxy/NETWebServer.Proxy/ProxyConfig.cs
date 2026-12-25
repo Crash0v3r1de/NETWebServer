@@ -134,7 +134,7 @@ internal partial class ProxyConfig : IConfigSettings
         new(prefix + "ssl_certificate", All, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
         new(prefix + "ssl_certificate_key", All, 1, 1, c => Of(c)._key = TlsSettings.KeyPath(c)),
         new(prefix + "ssl_trusted_certificate", All, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
-        new(prefix + "ssl_verify", All, 1, 1, SetVerify),
+        new(prefix + "ssl_verify", All, 1, 1, c => Of(c)._verify = ReadVerify(c)),
         new(prefix + "ssl_verify_depth", All, 1, 1, c => Of(c)._depth = (int)c.Number(0, 0, 10)),
         new(prefix + "ssl_name", All, 1, 1, c => Of(c)._tlsName = ValueTemplate.Compile(c, 0)),
         new(prefix + "ssl_server_name", All, 1, 1, CheckServerName),
@@ -612,7 +612,7 @@ internal partial class ProxyConfig : IConfigSettings
         Of(c)._http2 = c.Arg(0) == "2";
     }
 
-    private static void SetVerify(DirectiveContext c)
+    internal static bool ReadVerify(DirectiveContext c)
     {
         bool verify = c.Flag(0);
         if (!verify)
@@ -620,10 +620,10 @@ internal partial class ProxyConfig : IConfigSettings
             c.Warn($"with \"{c.Directive.Name} off\" anyone between the servers can read and change the traffic; name your own authority with \"{c.Directive.Name.Replace("verify", "trusted_certificate", StringComparison.Ordinal)}\" instead");
         }
 
-        Of(c)._verify = verify;
+        return verify;
     }
 
-    private static void CheckServerName(DirectiveContext c)
+    internal static void CheckServerName(DirectiveContext c)
     {
         if (!c.Flag(0))
         {

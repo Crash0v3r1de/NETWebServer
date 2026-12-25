@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../../Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
+    <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
+    <ProjectReference Include="../../Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
+    <ProjectReference Include="../NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.Proxy.Tests" />
+  </ItemGroup>
+</Project>

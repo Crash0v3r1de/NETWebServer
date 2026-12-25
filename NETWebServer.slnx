@@ -18,6 +18,7 @@
   <Folder Name="/src/Proxy/">
     <Project Path="src/Proxy/NETWebServer.Cache/NETWebServer.Cache.csproj" />
     <Project Path="src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
+    <Project Path="src/Proxy/NETWebServer.StreamProxy/NETWebServer.StreamProxy.csproj" />
     <Project Path="src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
   </Folder>
   <Folder Name="/src/Php/">

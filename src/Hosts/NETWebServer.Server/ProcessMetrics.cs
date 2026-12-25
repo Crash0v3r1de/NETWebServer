@@ -2,6 +2,7 @@ using NETWebServer.Core;
 using NETWebServer.Http;
 using NETWebServer.Net;
 using NETWebServer.Store;
+using NETWebServer.StreamProxy;
 
 namespace NETWebServer.Server;
 
@@ -13,8 +14,16 @@ internal sealed class ProcessMetrics(ConnectionTable connections, HttpServices s
     private long _failedReloads;
     private volatile bool _lastFailed;
     private volatile HttpConfig? _http;
+    private volatile StreamConfig? _stream;
 
-    public void Applied(HttpConfig? http) => _http = http;
+    /// <summary>Outlives every configuration.</summary>
+    public StreamMetrics Sessions { get; } = new();
+
+    public void Applied(HttpConfig? http, StreamConfig? stream)
+    {
+        _http = http;
+        _stream = stream;
+    }
 
     public void Reloaded(bool succeeded)
     {
@@ -67,12 +76,17 @@ internal sealed class ProcessMetrics(ConnectionTable connections, HttpServices s
         text.Single("last_reload_failed", "gauge", "1 if the configuration files could not be used at the last reload.", _lastFailed ? 1 : 0);
 
         text.Begin("certificate_expires_seconds", "gauge", "When a certificate ends, in seconds since 1970.");
-        foreach (IGrouping<string, DateTime> certificate in (_http?.Certificates ?? []).GroupBy(c => c.Subject, c => c.NotAfter))
+        foreach (IGrouping<string, DateTime> certificate in (_http?.Certificates ?? []).Concat(_stream?.Certificates ?? []).GroupBy(c => c.Subject, c => c.NotAfter))
         {
             text.Add(new DateTimeOffset(certificate.Min()).ToUnixTimeSeconds(), ("subject", certificate.Key));
         }
 
         _http?.WriteMetrics(text);
+        if (_stream is { } stream)
+        {
+            Sessions.Write(text);
+            stream.WriteMetrics(text);
+        }
     }
 
     private static void WriteZones(MetricsText text, IReadOnlyList<(ZoneId Id, LimitZone Zone)> zones, Func<LimitZone, double> value)

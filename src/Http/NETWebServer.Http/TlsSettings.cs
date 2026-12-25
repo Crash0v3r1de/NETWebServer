@@ -8,8 +8,6 @@ namespace NETWebServer.Http;
 /// <summary>The <c>ssl_*</c> directives of one block.</summary>
 public sealed class TlsSettings : IConfigSettings
 {
-    private static readonly string[] HttpAndServer = ["http", "server"];
-
     private string? _certificate;
     private string? _key;
     private string? _authorities;
@@ -19,16 +17,17 @@ public sealed class TlsSettings : IConfigSettings
     private bool? _resume;
     private bool? _reject;
 
-    public static IReadOnlyList<DirectiveSpec> Directives { get; } =
+    /// <summary>The directives for the given blocks.</summary>
+    public static IReadOnlyList<DirectiveSpec> DirectivesFor(params string[] contexts) =>
     [
-        new("ssl_certificate", HttpAndServer, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
-        new("ssl_certificate_key", HttpAndServer, 1, 1, SetKey),
-        new("ssl_protocols", HttpAndServer, 1, 6, SetProtocols),
-        new("ssl_verify_client", HttpAndServer, 1, 1, SetVerification),
-        new("ssl_client_certificate", HttpAndServer, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
-        new("ssl_verify_depth", HttpAndServer, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
-        new("ssl_session_tickets", HttpAndServer, 1, 1, c => Of(c)._resume = c.Flag(0)),
-        new("ssl_reject_handshake", HttpAndServer, 1, 1, c => Of(c)._reject = c.Flag(0)),
+        new("ssl_certificate", contexts, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
+        new("ssl_certificate_key", contexts, 1, 1, SetKey),
+        new("ssl_protocols", contexts, 1, 6, SetProtocols),
+        new("ssl_verify_client", contexts, 1, 1, SetVerification),
+        new("ssl_client_certificate", contexts, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
+        new("ssl_verify_depth", contexts, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
+        new("ssl_session_tickets", contexts, 1, 1, c => Of(c)._resume = c.Flag(0)),
+        new("ssl_reject_handshake", contexts, 1, 1, c => Of(c)._reject = c.Flag(0)),
     ];
 
     public void InheritFrom(IConfigSettings? outer)
@@ -45,7 +44,10 @@ public sealed class TlsSettings : IConfigSettings
     }
 
     /// <summary>Loads the files. Reports a problem at <paramref name="location"/> and returns null if they cannot be used.</summary>
-    internal TlsServer? Load(ConfigLocation location, bool allowHttp2, List<ConfigProblem> errors)
+    /// <param name="location">The line that needs TLS.</param>
+    /// <param name="protocols">What clients may choose from in the handshake.</param>
+    /// <param name="errors">Where errors go.</param>
+    internal TlsServer? Load(ConfigLocation location, IReadOnlyList<string> protocols, List<ConfigProblem> errors)
     {
         if (_reject != true && (_certificate is null || _key is null))
         {
@@ -61,7 +63,7 @@ public sealed class TlsSettings : IConfigSettings
                 KeyFile = _key ?? "",
                 Protocols = _protocols!.Value,
                 AllowResume = _resume!.Value,
-                AllowHttp2 = allowHttp2,
+                ApplicationProtocols = protocols,
                 RejectHandshake = _reject!.Value,
                 Verification = _verification!.Value,
                 ClientAuthorityFile = _authorities,

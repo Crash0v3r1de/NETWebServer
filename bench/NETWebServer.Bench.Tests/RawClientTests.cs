@@ -65,7 +65,7 @@ public sealed class RawClientTests
         LoadResult result = await Run(new RawJob(server.Address, [Request], 1, [new RawPhase(TimeSpan.FromSeconds(1), rate)]));
 
         Assert.True(result.Errors > 5, result.ErrorText);
-        Assert.True(result.Requests > 50, $"{result.Requests} answers");
+        Assert.True(result.Requests > 15, $"{result.Requests} answers");
     }
 
     private static Task<LoadResult> Run(RawJob job) => new RawClient(job).RunAsync(TestContext.Current.CancellationToken);

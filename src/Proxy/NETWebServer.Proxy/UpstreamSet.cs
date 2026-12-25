@@ -46,6 +46,9 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
     private UpstreamServices? _services;
     private PoolMonitor? _monitor;
 
+    /// <summary>What the names of the numbers for monitoring begin with.</summary>
+    public string MetricPrefix { get; init; } = "upstream";
+
     public UpstreamSet() => Requests = new ObjectPool<ProxyRequest>(() => new ProxyRequest(Requests!));
 
     public ObjectPool<ProxyRequest> Requests { get; }
@@ -231,22 +234,22 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
         // Groups from variables are left out, because clients may influence their names.
         List<(string Group, PeerStatistics Peer)> all =
             [.. _blocks.Values.Concat(_addresses.Values).SelectMany(g => g.Group.Statistics.Select(p => (g.Settings.Name, p))).DistinctBy(p => (p.Name, p.p.Server))];
-        Write("upstream_requests_total", "counter", "Requests sent to a server behind the proxy.", p => p.Requests);
-        Write("upstream_failures_total", "counter", "Requests that a server did not answer properly.", p => p.Failures);
-        Write("upstream_active_requests", "gauge", "Requests that a server is working on.", p => p.Active);
-        Write("upstream_idle_connections", "gauge", "Open connections that wait for a request.", p => p.Idle);
-        Write("upstream_available", "gauge", "1 if the server may get requests, 0 if it is down or has failed.", p => p.IsAvailable ? 1 : 0);
+        Write("requests_total", "counter", "Requests sent to a server behind the proxy.", p => p.Requests);
+        Write("failures_total", "counter", "Requests that a server did not answer properly.", p => p.Failures);
+        Write("active_requests", "gauge", "Requests that a server is working on.", p => p.Active);
+        Write("idle_connections", "gauge", "Open connections that wait for a request.", p => p.Idle);
+        Write("available", "gauge", "1 if the server may get requests, 0 if it is down or has failed.", p => p.IsAvailable ? 1 : 0);
 
-        Write("upstream_healthy", "gauge", "0 if the server has failed its health checks.", p => p.IsHealthy ? 1 : 0);
-        Write("upstream_circuit_open", "gauge", "1 if the server gets no requests because it answered with errors.", p => p.IsOpen ? 1 : 0);
-        WriteGroups("upstream_retries_total", "Requests that were sent to another server after one may have worked on them.", g => g.Retries);
-        WriteGroups("upstream_retries_refused_total", "Requests that were not sent again because of the retry budget.", g => g.RefusedRetries);
+        Write("healthy", "gauge", "0 if the server has failed its health checks.", p => p.IsHealthy ? 1 : 0);
+        Write("circuit_open", "gauge", "1 if the server gets no requests because it answered with errors.", p => p.IsOpen ? 1 : 0);
+        WriteGroups("retries_total", "Requests that were sent to another server after one may have worked on them.", g => g.Retries);
+        WriteGroups("retries_refused_total", "Requests that were not sent again because of the retry budget.", g => g.RefusedRetries);
 
         _monitor?.WriteMetrics(text);
 
         void WriteGroups(string name, string help, Func<UpstreamGroup, double> value)
         {
-            text.Begin(name, "counter", help);
+            text.Begin($"{MetricPrefix}_{name}", "counter", help);
             foreach (GroupUse group in _blocks.Values.Concat(_addresses.Values).DistinctBy(g => g.Settings.Name))
             {
                 text.Add(value(group.Group), ("upstream", group.Settings.Name));
@@ -255,7 +258,7 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
 
         void Write(string name, string type, string help, Func<PeerStatistics, double> value)
         {
-            text.Begin(name, type, help);
+            text.Begin($"{MetricPrefix}_{name}", type, help);
             foreach ((string group, PeerStatistics peer) in all)
             {
                 text.Add(value(peer), ("upstream", group), ("server", peer.Server));

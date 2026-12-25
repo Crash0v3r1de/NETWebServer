@@ -34,8 +34,8 @@ public sealed record TlsServerSettings
     /// <summary>Whether a client may continue an earlier session.</summary>
     public bool AllowResume { get; init; } = true;
 
-    /// <summary>Whether clients may choose HTTP/2.</summary>
-    public bool AllowHttp2 { get; init; }
+    /// <summary>The protocols that clients may choose from in the handshake, the best one first. Empty takes no part in that.</summary>
+    public IReadOnlyList<string> ApplicationProtocols { get; init; } = ["http/1.1"];
 
     /// <summary>Refuses every handshake. For the default server, so that unknown names learn nothing.</summary>
     public bool RejectHandshake { get; init; }
@@ -156,7 +156,7 @@ public sealed class TlsServer : IDisposable
             ServerCertificateContext = context,
             EnabledSslProtocols = settings.Protocols,
             AllowRenegotiation = false,
-            ApplicationProtocols = settings.AllowHttp2 ? [SslApplicationProtocol.Http2, SslApplicationProtocol.Http11] : [SslApplicationProtocol.Http11],
+            ApplicationProtocols = settings.ApplicationProtocols.Count == 0 ? null : [.. settings.ApplicationProtocols.Select(p => new SslApplicationProtocol(p))],
             ClientCertificateRequired = verify,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
 

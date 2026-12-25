@@ -100,10 +100,12 @@ internal sealed class ServerLogs(LogPump pump)
 
         public IReadOnlyList<(LogChannel Channel, LogLevel Level)> ErrorChannels { get; }
 
-        public AccessLog OpenAccessLog(AccessLogSpec spec)
+        public AccessLog OpenAccessLog(AccessLogSpec spec) => new(spec.Format, OpenAccessChannel(spec.Path, spec.Overflow), spec.Condition);
+
+        public LogChannel OpenAccessChannel(string path, LogOverflow overflow)
         {
             int stripes = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
-            return new AccessLog(spec.Format, Add(spec.Path, () => OpenOutput(spec.Path, isErrorLog: false), spec.Overflow, stripes, immediate: false), spec.Condition);
+            return Add(path, () => OpenOutput(path, isErrorLog: false), overflow, stripes, immediate: false);
         }
 
         /// <summary>Applies the settings of files that were open already. Call it when the configuration takes effect.</summary>
