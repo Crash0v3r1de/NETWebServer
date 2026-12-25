@@ -136,7 +136,7 @@ public sealed class ConnectionTests : ProxyTest
         else
         {
             Assert.Empty(backend.Requests);
-            Assert.Contains("TLS handshake failed", server.ErrorLog, StringComparison.Ordinal);
+            await TestServer.Eventually(() => server.ErrorLog.Contains("TLS handshake failed", StringComparison.Ordinal), server.ErrorLog);
         }
     }
 

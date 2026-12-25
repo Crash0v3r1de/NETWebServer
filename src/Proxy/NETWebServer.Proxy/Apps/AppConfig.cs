@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using NETWebServer.Configuration;
 using NETWebServer.Http;
 using NETWebServer.Net;
+using NETWebServer.Php.Contracts;
 using NETWebServer.Protocols.Cgi;
 using NETWebServer.Upstream;
 
@@ -88,7 +89,9 @@ internal abstract class AppConfig : ProxyConfig
         GroupUse? block = target.SocketPath is null && target.Port < 0 ? upstreams.FindBlock(target.Host) : null;
         if (target.SocketPath is null && target.Port < 0 && block is null)
         {
-            errors.Add(new ConfigProblem(pass.Location, $"\"{pass.Name} {pass.Arg(0)}\" needs a port, or an \"upstream\" with that name"));
+            errors.Add(new ConfigProblem(pass.Location, target.Host.StartsWith(PhpPools.Prefix, StringComparison.Ordinal)
+                ? $"there is no php_pool \"{target.Host[PhpPools.Prefix.Length..]}\""
+                : $"\"{pass.Name} {pass.Arg(0)}\" needs a port, or an \"upstream\" with that name"));
             return;
         }
 
@@ -149,7 +152,7 @@ internal abstract class AppConfig : ProxyConfig
     private static bool IsLocal(EndPoint? address, string host) => address switch
     {
         IPEndPoint ip => IPAddress.IsLoopback(ip.Address),
-        UnixDomainSocketEndPoint => true,
+        UnixDomainSocketEndPoint or PipeEndPoint => true,
         _ => host.Equals("localhost", StringComparison.OrdinalIgnoreCase),
     };
 }
@@ -163,6 +166,7 @@ internal sealed class FastCgiConfig : AppConfig
     private ByteRegex? _split;
     private bool? _check;
     private string[]? _extensions;
+    private string[]? _denied;
     private ValueTemplate? _root;
 
     public static IReadOnlyList<DirectiveSpec> Specs { get; } =
@@ -172,6 +176,7 @@ internal sealed class FastCgiConfig : AppConfig
         new("fastcgi_split_path_info", ["location"], 1, 1, SetSplit),
         new("fastcgi_script_check", All, 1, 1, SetCheck),
         new("fastcgi_script_extensions", All, 1, 16, SetExtensions),
+        new("php_deny", All, 1, 64, SetDenied),
         new("fastcgi_keep_conn", All, 1, 1, CheckKeep),
     ];
 
@@ -197,7 +202,14 @@ internal sealed class FastCgiConfig : AppConfig
         _index ??= from?._index;
         _check ??= from?._check ?? true;
         _extensions ??= from?._extensions ?? [".php"];
+        _denied ??= from?._denied ?? [];
     }
+
+    /// <summary>Also knows <c>php:name</c>, the name of a <c>php_pool</c>.</summary>
+    protected override ProxyTarget? ParseTarget(string text) =>
+        text.StartsWith(PhpPools.Prefix, StringComparison.Ordinal) && PhpPool.IsName(text[PhpPools.Prefix.Length..])
+            ? new ProxyTarget(false, text, -1, text, "", null)
+            : base.ParseTarget(text);
 
     protected override void SetPass(DirectiveContext c)
     {
@@ -218,6 +230,7 @@ internal sealed class FastCgiConfig : AppConfig
             CheckedScript = _check!.Value ? Array.Find(parameters, p => p.Name == "SCRIPT_FILENAME")?.Value : null,
             DocumentRoot = _root,
             ScriptExtensions = _extensions!,
+            DeniedFolders = _denied!,
         };
     }
 
@@ -266,6 +279,23 @@ internal sealed class FastCgiConfig : AppConfig
         }
 
         Mine(c)._extensions = all;
+    }
+
+    private static void SetDenied(DirectiveContext c)
+    {
+        var all = new string[c.ArgCount];
+        for (int i = 0; i < all.Length; i++)
+        {
+            string[] names = c.Arg(i).Split('/', '\\', StringSplitOptions.RemoveEmptyEntries);
+            if (names.Length == 0 || Array.Exists(names, n => n is "." or ".." || n.Contains(':', StringComparison.Ordinal)))
+            {
+                c.Error(i, $"\"{c.Arg(i)}\" is not a folder inside the document root, such as \"wp-content/uploads\"");
+            }
+
+            all[i] = string.Join(Path.DirectorySeparatorChar, names) + Path.DirectorySeparatorChar;
+        }
+
+        Mine(c)._denied = all;
     }
 
     private static void CheckKeep(DirectiveContext c)

@@ -10,7 +10,8 @@ Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `resolver
 - **Other tries** happen only while nothing was sent to the client, and for requests that may have been carried out only if the method allows it (`proxy_next_upstream`).
 
 - **Parameters for applications** (`Apps/ProxyRequest.Apps.cs`): `CONTENT_LENGTH` is that of the body that follows, configured parameters win over headers, and two headers that become the same parameter are refused.
-- **Scripts** are checked before PHP is asked (`Apps/ScriptCheck.cs`): a regular file, inside the document root, with an allowed ending.
+- **Scripts** are checked before PHP is asked (`Apps/ScriptCheck.cs`): a regular file, inside the document root, with an allowed ending, and not in a folder that `php_deny` names.
+- **PHP pools** (`Php`): `php_pool` becomes a group of servers. Before a managed pool is used, its service, account and access to the private keys are checked. `PoolMonitor` asks pools for their state; they can only answer.
 
 Differences from nginx:
 

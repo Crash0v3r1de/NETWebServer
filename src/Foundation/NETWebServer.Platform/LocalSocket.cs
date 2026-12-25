@@ -25,7 +25,10 @@ public static partial class LocalSocket
     /// <summary>Creates the socket file and listens on it. A file left behind by a crash is replaced.</summary>
     /// <exception cref="IOException">Another process listens there, or the file cannot be created.</exception>
     /// <exception cref="UnauthorizedAccessException">The account may not create the file.</exception>
-    public static Socket Listen(string path)
+    /// <param name="path">Where the file goes. Its directory is created if needed.</param>
+    /// <param name="forGroup">Whether the group of this account may connect too. Linux only.</param>
+    /// <param name="backlog">How many connections may wait to be accepted.</param>
+    public static Socket Listen(string path, bool forGroup = false, int backlog = 8)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         string directory = Path.GetDirectoryName(path)!;
@@ -48,8 +51,8 @@ public static partial class LocalSocket
             socket.Bind(new UnixDomainSocketEndPoint(path));
 
             // Nobody can connect before Listen, so there is no moment with the wrong permissions.
-            Restrict(path);
-            socket.Listen(8);
+            Restrict(path, forGroup);
+            socket.Listen(backlog);
             return socket;
         }
         catch (SocketException e)
@@ -122,7 +125,7 @@ public static partial class LocalSocket
         File.Delete(path);
     }
 
-    private static void Restrict(string path)
+    private static void Restrict(string path, bool forGroup)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -130,7 +133,7 @@ public static partial class LocalSocket
         }
         else
         {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | (forGroup ? UnixFileMode.GroupRead | UnixFileMode.GroupWrite : 0));
         }
     }
 

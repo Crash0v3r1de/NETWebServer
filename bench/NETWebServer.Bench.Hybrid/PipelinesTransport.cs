@@ -11,14 +11,14 @@ namespace NETWebServer.Bench.Hybrid;
 /// Lets our connection code use a Kestrel connection. Received data is copied from Kestrel's pipe
 /// to our buffer. A real product would avoid that copy, so the hybrid's results are slightly pessimistic.
 /// </summary>
-internal sealed class PipeTransport : Transport
+internal sealed class PipelinesTransport : Transport
 {
     private readonly ConnectionContext _connection;
     private readonly PipeReader _input;
     private readonly PipeWriter _output;
     private volatile bool _closed;
 
-    public PipeTransport(ConnectionContext connection)
+    public PipelinesTransport(ConnectionContext connection)
     {
         _connection = connection;
         _input = connection.Transport.Input;

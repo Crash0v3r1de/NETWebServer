@@ -9,6 +9,7 @@
     <ProjectReference Include="../../Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Http/NETWebServer.Http.csproj" />
+    <ProjectReference Include="../../Php/NETWebServer.Php.Contracts/NETWebServer.Php.Contracts.csproj" />
     <ProjectReference Include="../NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
   </ItemGroup>
 </Project>

@@ -194,7 +194,8 @@
       "netwebserver.net": {
         "type": "Project",
         "dependencies": {
-          "NETWebServer.Core": "[0.1.0, )"
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Platform": "[0.1.0, )"
         }
       },
       "netwebserver.net.tls": {
@@ -203,6 +204,12 @@
           "NETWebServer.Core": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Platform": "[0.1.0, )"
+        }
+      },
+      "netwebserver.php.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "NETWebServer.Configuration": "[0.1.0, )"
         }
       },
       "netwebserver.platform": {
@@ -235,6 +242,7 @@
           "NETWebServer.Logging": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
+          "NETWebServer.Php.Contracts": "[0.1.0, )",
           "NETWebServer.Platform": "[0.1.0, )",
           "NETWebServer.Protocols.Cgi": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )",
@@ -254,6 +262,7 @@
           "NETWebServer.Logging": "[0.1.0, )",
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
+          "NETWebServer.Platform": "[0.1.0, )",
           "NETWebServer.Protocols.Dns": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )"
         }

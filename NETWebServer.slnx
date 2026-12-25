@@ -4,6 +4,7 @@
     <Project Path="src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
     <Project Path="src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
     <Project Path="src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <Project Path="src/Foundation/NETWebServer.Platform.Process/NETWebServer.Platform.Process.csproj" />
     <Project Path="src/Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
   </Folder>
   <Folder Name="/src/Protocols/">
@@ -15,6 +16,9 @@
   <Folder Name="/src/Proxy/">
     <Project Path="src/Proxy/NETWebServer.Proxy/NETWebServer.Proxy.csproj" />
     <Project Path="src/Proxy/NETWebServer.Upstream/NETWebServer.Upstream.csproj" />
+  </Folder>
+  <Folder Name="/src/Php/">
+    <Project Path="src/Php/NETWebServer.Php.Contracts/NETWebServer.Php.Contracts.csproj" />
   </Folder>
   <Folder Name="/src/Http/">
     <Project Path="src/Http/NETWebServer.Http.Compression/NETWebServer.Http.Compression.csproj" />
@@ -28,6 +32,7 @@
     <Project Path="src/Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />
   </Folder>
   <Folder Name="/src/Hosts/">
+    <Project Path="src/Hosts/NETWebServer.PhpHost/NETWebServer.PhpHost.csproj" />
     <Project Path="src/Hosts/NETWebServer.Server/NETWebServer.Server.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -40,6 +45,7 @@
     <Project Path="tests/NETWebServer.Http.Tests/NETWebServer.Http.Tests.csproj" />
     <Project Path="tests/NETWebServer.Logging.Tests/NETWebServer.Logging.Tests.csproj" />
     <Project Path="tests/NETWebServer.Net.Tests/NETWebServer.Net.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Php.Tests/NETWebServer.Php.Tests.csproj" />
     <Project Path="tests/NETWebServer.Protocols.Http1.Tests/NETWebServer.Protocols.Http1.Tests.csproj" />
     <Project Path="tests/NETWebServer.Protocols.Tests/NETWebServer.Protocols.Tests.csproj" />
     <Project Path="tests/NETWebServer.Proxy.Tests/NETWebServer.Proxy.Tests.csproj" />

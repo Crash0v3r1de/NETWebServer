@@ -3,8 +3,8 @@
 | Folder | What it holds |
 |---|---|
 | `build/` | Build, test, publish, fuzz and compare |
-| `linux/` | Install and remove the systemd service |
-| `windows/` | Install and remove the Windows service |
+| `linux/` | Install and remove the systemd service, and PHP pools |
+| `windows/` | Install and remove the Windows service, and PHP pools |
 
 ## Run as a service
 
@@ -19,6 +19,24 @@ Publish first: `tools/build/publish.sh`, or `tools\build\publish.ps1` on Windows
 | Remove | `sudo tools/linux/uninstall.sh` | `tools\windows\uninstall.ps1` |
 | Remove with configuration and logs | add `--remove-data` | add `-RemoveData` |
 
+## PHP pools
+
+Each pool is a service with its own account that runs PHP for one site. `docs/php.md` explains them.
+
+| | Linux | Windows (as administrator) |
+|---|---|---|
+| Set up, change or update | `sudo tools/linux/new-php-pool.sh --name app --site-root /srv/app --writable uploads` | `tools\windows\New-PhpPool.ps1 -Name app -SiteRoot D:\sites\app -Writable uploads` |
+| Show only | add `--dry-run` | add `-WhatIf` |
+| Check all permissions | `sudo tools/linux/test-permissions.sh` | `tools\windows\Test-NETWebServerPermissions.ps1` |
+| Remove | `sudo tools/linux/remove-php-pool.sh --name app` | `tools\windows\Remove-PhpPool.ps1 -Name app` |
+| Remove with sessions and log | add `--remove-data` | add `-RemoveData` |
+
+- **Running the setup again** changes the settings. The first permissions of the site are remembered, and removal restores them.
+- **A failure is undone.** This includes the case that the pool can read something of the web server when it starts.
+- Pools must be removed before the web server is.
+
+The scripts were tested on Windows 10 and Ubuntu 26.04 with `tests/php-pools`, which sets up two pools and attacks everything else from one of them. Use that only on a computer for tests.
+
 ## Accounts and permissions
 
 The server never runs as root, SYSTEM or an administrator.
@@ -31,6 +49,8 @@ The server never runs as root, SYSTEM or an administrator.
 | Logs | `/var/log/netwebserver` | `C:\ProgramData\NETWebServer\logs` |
 | Control socket | `/run/netwebserver` | `C:\ProgramData\NETWebServer\run` |
 | Web pages, read only | `/var/www/netwebserver` | `C:\ProgramData\NETWebServer\html` |
+
+`docs/permissions.md` has the complete table, with PHP, and the commands for doing it by hand.
 
 - **Only administrators can change the configuration**, because it decides which files the server hands out. Other users of the computer can read neither the keys nor the logs.
 - **Web pages elsewhere** must be readable for the account. On Windows: `icacls C:\sites /grant "NT SERVICE\NETWebServer:(OI)(CI)RX"`.

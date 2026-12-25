@@ -1,19 +1,21 @@
 using NETWebServer.Configuration;
 using NETWebServer.Http;
+using NETWebServer.Php.Contracts;
 
 namespace NETWebServer.Proxy;
 
 /// <summary>Passes requests to other servers: <c>proxy_pass</c>, <c>fastcgi_pass</c>, <c>uwsgi_pass</c>,
-/// <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c> and what belongs to them.</summary>
+/// <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c>, <c>php_pool</c> and what belongs to them.</summary>
 public sealed class ProxyFeature : IHttpFeature
 {
-    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. UpstreamConfig.Directives, .. ResolverConfig.Directives];
+    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. PhpPoolSettings.Directives, .. UpstreamConfig.Directives, .. ResolverConfig.Directives];
 
     public void UseDocument(ConfigDocument document, ConfigScope root)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(root);
         root.Get<ProxyConfig>().UseDefaultBodyFolder(document.ResolvePath(Path.Combine("temp", "client_body")));
+        root.Get<PhpPools>().Document = document;
     }
 
     public void Inherit(ConfigScope root)
@@ -37,6 +39,9 @@ public sealed class ProxyFeature : IHttpFeature
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(errors);
+        PhpPools pools = root.Get<PhpPools>();
+        pools.AddKeys(root.Get<KeyFiles>().Paths);
+        pools.Check(root, errors);
         foreach (ConfigScope http in root.Children.Where(s => s.Context == "http"))
         {
             // The groups are known first, because a location may come before the group it uses.
@@ -50,6 +55,14 @@ public sealed class ProxyFeature : IHttpFeature
                 if (!upstreams.TryAdd(group))
                 {
                     errors.Add(new ConfigProblem(directive.Location, $"upstream \"{directive.Arg(0)}\" exists already"));
+                }
+            }
+
+            foreach (PhpPool pool in pools.All)
+            {
+                if (PhpPools.ToGroup(pool, errors) is { } group)
+                {
+                    upstreams.Add(pool, group);
                 }
             }
 

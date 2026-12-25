@@ -33,6 +33,13 @@ if [[ $dry == no && $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# Only the script for pools can give sites their old permissions back.
+pools=$(find /etc/netwebserver/php -name '*.conf' -exec basename {} .conf \; 2>/dev/null | sort | paste -sd ' ')
+if [[ -n $pools ]]; then
+    echo "Remove the PHP pools first, with tools/linux/remove-php-pool.sh --name NAME: $pools" >&2
+    exit 1
+fi
+
 if [[ -e /etc/systemd/system/netwebserver.service ]]; then
     run systemctl disable --now netwebserver
     run rm -f /etc/systemd/system/netwebserver.service

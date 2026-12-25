@@ -42,6 +42,8 @@ public sealed class UpstreamGroup : IDisposable
 
     public string Name => _settings.Name;
 
+    public int BusyStatus => _settings.BusyStatus;
+
     /// <summary>When it was last used, for dropping groups that were made for a single request.</summary>
     public long LastUsed { get; private set; } = Environment.TickCount64;
 

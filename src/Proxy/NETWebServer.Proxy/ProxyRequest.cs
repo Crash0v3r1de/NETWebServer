@@ -161,8 +161,8 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
             {
                 if (answer == 0)
                 {
-                    answer = 502;
-                    Log(LogLevel.Error, "no server can take the request", null);
+                    answer = _group.BusyStatus;
+                    Log(LogLevel.Error, answer == 503 ? "every worker is busy, and the queue is full or the wait was too long" : "no server can take the request", null);
                 }
 
                 break;

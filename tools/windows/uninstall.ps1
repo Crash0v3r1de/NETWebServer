@@ -22,6 +22,12 @@ if (-not $WhatIfPreference -and -not $identity.IsInRole([Security.Principal.Wind
     throw 'Run this as administrator, or use -WhatIf to see what it does.'
 }
 
+# Only the script for pools can give sites their old permissions back.
+$pools = @(Get-Service -Name 'NETWebServerPhp-*' | ForEach-Object { $_.Name.Substring('NETWebServerPhp-'.Length) })
+if ($pools.Count -gt 0) {
+    throw "Remove the PHP pools first, with tools\windows\Remove-PhpPool.ps1 -Name NAME: $($pools -join ', ')"
+}
+
 if (Get-Service -Name $service -ErrorAction SilentlyContinue) {
     if ($PSCmdlet.ShouldProcess($service, 'Stop and delete the service')) {
         Stop-Service -Name $service
@@ -44,7 +50,7 @@ if (Test-Path -LiteralPath $program) {
 }
 
 if ($RemoveData) {
-    foreach ($name in 'conf', 'logs', 'run', 'html') {
+    foreach ($name in 'conf', 'logs', 'run', 'temp', 'html') {
         $path = Join-Path $DataDirectory $name
         if (Test-Path -LiteralPath $path) {
             Remove-Item -LiteralPath $path -Recurse

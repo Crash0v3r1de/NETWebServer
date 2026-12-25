@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using NETWebServer.Core;
 using NETWebServer.Http;
 using NETWebServer.Net.Tls;
+using NETWebServer.Php.Contracts;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Upstream;
 
@@ -35,7 +36,9 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
     private readonly Dictionary<(string, INameResolver), UpstreamGroup> _dynamic = [];
     private readonly Dictionary<TlsClientSettings, TlsClient> _tls = [];
     private readonly HashSet<string> _folders = [];
+    private readonly List<PhpPool> _pools = [];
     private UpstreamServices? _services;
+    private PoolMonitor? _monitor;
 
     public UpstreamSet() => Requests = new ObjectPool<ProxyRequest>(() => new ProxyRequest(Requests!));
 
@@ -44,7 +47,17 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
     /// <summary>Adds an <c>upstream</c> block. Returns false if the name is taken.</summary>
     public bool TryAdd(GroupUse group) => _blocks.TryAdd(group.Settings.Name, group);
 
-    /// <summary>The <c>upstream</c> block with this name, or null.</summary>
+    /// <summary>Adds the group of a <c>php_pool</c>. Its name has a colon, which no <c>upstream</c> can have.</summary>
+    public void Add(PhpPool pool, GroupUse group)
+    {
+        _blocks.Add(group.Settings.Name, group);
+        if (pool.Mode != PhpMode.Standalone)
+        {
+            _pools.Add(pool);
+        }
+    }
+
+    /// <summary>The <c>upstream</c> block or <c>php_pool</c> with this name, or null.</summary>
     public GroupUse? FindBlock(string name) => _blocks.GetValueOrDefault(name);
 
     /// <summary>Finds or makes the group for a <c>proxy_pass</c> without variables.</summary>
@@ -149,10 +162,16 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
         {
             group.Activate(_services);
         }
+
+        if (_pools.Count > 0)
+        {
+            _monitor = new PoolMonitor(_pools, services.Timers, services.Log);
+        }
     }
 
     public void Dispose()
     {
+        _monitor?.Dispose();
         foreach (GroupUse group in _blocks.Values.Concat(_addresses.Values))
         {
             group.Dispose();
@@ -210,6 +229,8 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
         Write("upstream_active_requests", "gauge", "Requests that a server is working on.", p => p.Active);
         Write("upstream_idle_connections", "gauge", "Open connections that wait for a request.", p => p.Idle);
         Write("upstream_available", "gauge", "1 if the server may get requests, 0 if it is down or has failed.", p => p.IsAvailable ? 1 : 0);
+
+        _monitor?.WriteMetrics(text);
 
         void Write(string name, string type, string help, Func<PeerStatistics, double> value)
         {

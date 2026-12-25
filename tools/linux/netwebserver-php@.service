@@ -1,0 +1,64 @@
+# PHP for one pool of NETWebServer. new-php-pool.sh puts this file in /etc/systemd/system, and what
+# differs between pools in /etc/systemd/system/netwebserver-php@NAME.service.d/pool.conf.
+[Unit]
+Description=PHP for NETWebServer, pool %i
+After=network.target
+
+[Service]
+Type=notify
+# Every pool has its own account. The web server is a member of its group, never the other way round.
+User=netwebserver-php-%i
+Group=netwebserver-php-%i
+ExecStart=/usr/local/lib/netwebserver/netwebserver-php-host --pool %i -c /etc/netwebserver/php/%i.conf -p /var/lib/netwebserver-php/%i
+ExecReload=/bin/kill -HUP $MAINPID
+# Asks the main process, which lets requests finish. Whatever is left then, scripts started it, is killed.
+KillMode=mixed
+TimeoutStopSec=45
+Restart=always
+RestartSec=1
+
+RuntimeDirectory=netwebserver-php/%i
+RuntimeDirectoryMode=0750
+StateDirectory=netwebserver-php/%i
+StateDirectoryMode=0750
+UMask=0027
+LimitNOFILE=65536
+TasksMax=512
+
+# The configuration and keys of the web server do not exist here, whatever their permissions are.
+TemporaryFileSystem=/etc/netwebserver:mode=0711
+BindReadOnlyPaths=/etc/netwebserver/php
+InaccessiblePaths=-/var/lib/netwebserver -/var/log/netwebserver -/run/netwebserver
+
+# No privileges, and no way to get any. Programs like sendmail that change the account do not work.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Everything is read-only except the folders above and those that pool.conf names.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+# MemoryDenyWriteExecute is missing on purpose: PHP compiles regular expressions while it runs.
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

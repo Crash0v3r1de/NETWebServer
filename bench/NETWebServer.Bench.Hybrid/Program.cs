@@ -47,7 +47,7 @@ internal sealed class HybridSubject(SubjectSettings settings) : ISubject
                 continue;
             }
 
-            _engine.Connections.Start(_engine.Endpoint.Create(new PipeTransport(connection)), client);
+            _engine.Connections.Start(_engine.Endpoint.Create(new PipelinesTransport(connection)), client);
         }
     }
 }

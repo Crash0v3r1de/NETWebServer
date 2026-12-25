@@ -79,7 +79,7 @@ public sealed class ResponseTests : ProxyTest
         string response = await server.ExchangeAsync(Get);
         Assert.False(response.EndsWith("0\r\n\r\n", StringComparison.Ordinal), response);
         Assert.False(response.Contains("Content-Length: 5\r\n", StringComparison.Ordinal), response);
-        Assert.Contains("[error]", server.ErrorLog, StringComparison.Ordinal);
+        await TestServer.Eventually(() => server.ErrorLog.Contains("[error]", StringComparison.Ordinal), server.ErrorLog);
     }
 
     [Theory]

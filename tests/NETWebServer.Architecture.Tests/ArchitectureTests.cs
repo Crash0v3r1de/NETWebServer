@@ -40,7 +40,7 @@ public partial class ArchitectureTests
 
             if (name != "NETWebServer.Platform.Process")
             {
-                Assert.False(code.Contains("Process.Start", StringComparison.Ordinal), $"{file} starts a process");
+                Assert.False(SystemProcess().IsMatch(code), $"{file} starts a process without the limits of Platform.Process");
             }
 
             if (name != "NETWebServer.Platform")
@@ -62,6 +62,30 @@ public partial class ArchitectureTests
     {
         string server = Path.Combine(Root, "src", "Hosts", "NETWebServer.Server", "NETWebServer.Server.csproj");
         Assert.DoesNotContain("Platform.Process", File.ReadAllText(server), StringComparison.Ordinal);
+    }
+
+    /// <summary>It runs next to the scripts of others, so it has nothing that they could want or attack.</summary>
+    [Fact]
+    public void The_php_host_has_only_what_it_needs()
+    {
+        string project = Path.Combine("src", "Hosts", "NETWebServer.PhpHost", "NETWebServer.PhpHost.csproj");
+        var seen = new HashSet<string>();
+        var open = new Queue<string>([Path.Combine(Root, project)]);
+        while (open.TryDequeue(out string? path))
+        {
+            if (seen.Add(Path.GetFileNameWithoutExtension(path)))
+            {
+                foreach (XElement reference in XDocument.Load(path).Descendants("ProjectReference"))
+                {
+                    open.Enqueue(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, (string)reference.Attribute("Include")!)));
+                }
+            }
+        }
+
+        Assert.Equal(
+            ["Configuration", "Core", "Logging", "Php.Contracts", "PhpHost", "Platform", "Platform.Process"],
+            seen.Select(n => n["NETWebServer.".Length..]).Order(StringComparer.Ordinal));
+        Assert.All(Sources(project), s => Assert.DoesNotContain("System.Net.Security", s.Code, StringComparison.Ordinal));
     }
 
     private static IEnumerable<(string File, string Code)> Sources(string project)
@@ -87,6 +111,9 @@ public partial class ArchitectureTests
 
     [GeneratedRegex(@"\b(DllImport|LibraryImport|unsafe)\b")]
     private static partial Regex PInvoke();
+
+    [GeneratedRegex(@"\bProcess\.Start\b|\bProcessStartInfo\b")]
+    private static partial Regex SystemProcess();
 
     [GeneratedRegex(@"\bGetEnvironmentVariables?\b|\bExpandEnvironmentVariables\b")]
     private static partial Regex EnvironmentSettings();

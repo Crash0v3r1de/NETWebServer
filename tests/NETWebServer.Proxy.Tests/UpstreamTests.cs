@@ -107,7 +107,7 @@ public sealed class UpstreamTests : ProxyTest
         Assert.Equal("b", Body(await server.ExchangeAsync(Request("/", "Content-Length: 2\r\n", "POST", "xy"))));
         Assert.Equal("xy", backend.Last.Body);
         await TestServer.Eventually(() => server.AccessLog.Contains($"200|127.0.0.1:{dead}, {backend.Address}|502, 200|0, 1|", StringComparison.Ordinal), server.AccessLog);
-        Assert.Contains("is not used for 10 s", server.ErrorLog, StringComparison.Ordinal);
+        await TestServer.Eventually(() => server.ErrorLog.Contains("is not used for 10 s", StringComparison.Ordinal), server.ErrorLog);
         await Answers(server, 5);
         Assert.Single(server.ErrorLog.Split('\n'), l => l.Contains("cannot connect", StringComparison.Ordinal));
     }

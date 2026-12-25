@@ -84,4 +84,18 @@ public enum LogEvent
     /// <summary>Something that an application wrote to its error output.</summary>
     ApplicationMessage = 4010,
     ScriptRefused = 4011,
+
+    // 5000: PHP pools
+    PoolStarted = 5000,
+    PoolReloaded = 5001,
+    PoolStopped = 5002,
+    PoolFailed = 5003,
+    WorkerCrashed = 5010,
+    WorkerNotStarted = 5011,
+
+    /// <summary>A line that PHP itself wrote, usually while it started.</summary>
+    WorkerMessage = 5012,
+
+    /// <summary>The web server cannot reach a pool or does not trust it.</summary>
+    PoolUnreachable = 5020,
 }

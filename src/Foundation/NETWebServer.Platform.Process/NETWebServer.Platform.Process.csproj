@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Starting a process with chosen handles needs structures full of pointers; see README.md -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NETWebServer.Php.Tests" />
+    <ProjectReference Include="../NETWebServer.Platform/NETWebServer.Platform.csproj" />
+  </ItemGroup>
+</Project>

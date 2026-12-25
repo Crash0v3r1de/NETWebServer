@@ -88,6 +88,32 @@ public sealed class AppTests : ProxyTest
         Assert.Equal(["HTTP_HOST", "HTTP_X_GOOD"], backend.Last.Parameters.Select(p => p.Name).Where(n => n.StartsWith("HTTP_", StringComparison.Ordinal)));
     }
 
+    [Theory]
+    [InlineData("/uploads/x.php")]
+    [InlineData("/uploads/a/b/x.php")]
+    [InlineData("/uploads//x.php")]
+    [InlineData("/sub/../uploads/x.php")]
+    [InlineData("/%75ploads/x.php")]
+    [InlineData("/uploads/x.php/index.php")]
+    public async Task Nothing_runs_in_a_denied_folder(string target)
+    {
+        await using AppBackend backend = Php();
+        await using TestServer server = StartPhp(backend, "php_deny uploads sub/none;");
+        Directory.CreateDirectory(Path.Combine(server.Folder, "site", "uploads", "a", "b"));
+        File.WriteAllText(Path.Combine(server.Folder, "site", "uploads", "x.php"), "");
+        File.WriteAllText(Path.Combine(server.Folder, "site", "uploads", "a", "b", "x.php"), "");
+        Assert.Equal("404", Status(await server.ExchangeAsync(Request(target))));
+        Assert.Empty(backend.Calls);
+
+        // The rest of the site goes on, also where only the beginning of the name is the same.
+        File.WriteAllText(Path.Combine(server.Folder, "site", "uploads.php"), "");
+        Assert.Equal("200", Status(await server.ExchangeAsync(Request("/uploads.php"))));
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal("404", Status(await server.ExchangeAsync(Request("/UPLOADS/x.php"))));
+        }
+    }
+
     [Fact]
     public async Task Repeated_headers_are_joined()
     {
@@ -151,7 +177,7 @@ public sealed class AppTests : ProxyTest
         Assert.Equal("404", Status(await server.ExchangeAsync(Request("/pic.php"))));
         Assert.Empty(backend.Calls);
         Assert.Equal("200", Status(await server.ExchangeAsync(Request("/in.php"))));
-        Assert.Contains("must not be run", server.ErrorLog, StringComparison.Ordinal);
+        await TestServer.Eventually(() => server.ErrorLog.Contains("must not be run", StringComparison.Ordinal), server.ErrorLog);
     }
 
     [Fact]
@@ -307,7 +333,7 @@ public sealed class AppTests : ProxyTest
         await using var backend = new AppBackend(AppKind.FastCgi, c => c.Send(answer));
         await using TestServer server = StartPhp(backend);
         Assert.Equal("502", Status(await server.ExchangeAsync(Request("/index.php"))));
-        Assert.Contains(reason, server.ErrorLog, StringComparison.Ordinal);
+        await TestServer.Eventually(() => server.ErrorLog.Contains(reason, StringComparison.Ordinal), server.ErrorLog);
     }
 
     [Fact]
@@ -378,7 +404,7 @@ public sealed class AppTests : ProxyTest
         await using TestServer server = Start(App("Uwsgi", backend, "uwsgi_modifier1 5; uwsgi_modifier2 3;"));
         Assert.Equal("502", Status(await server.ExchangeAsync(Request("/", $"X-Big: {new string('x', 5000)}\r\n"))));
         Assert.Equal("5 3", backend.Last["modifiers"]);
-        Assert.Contains("buffer-size", server.ErrorLog, StringComparison.Ordinal);
+        await TestServer.Eventually(() => server.ErrorLog.Contains("buffer-size", StringComparison.Ordinal), server.ErrorLog);
     }
 
     // --- memcached ---

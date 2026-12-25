@@ -8,12 +8,12 @@ namespace NETWebServer.Proxy.Tests;
 
 public sealed class ConfigTests : ProxyTest
 {
-    private static (IReadOnlyList<ConfigProblem> Errors, IReadOnlyList<ConfigProblem> Warnings) Load(string http)
+    private static (IReadOnlyList<ConfigProblem> Errors, IReadOnlyList<ConfigProblem> Warnings) Load(string http, string main = "")
     {
         string path = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(path, $"http {{ {http} }}");
+            File.WriteAllText(path, $"{main} http {{ {http} }}");
             IHttpFeature[] features = [new RewriteFeature(), new ProxyFeature(), new StaticFilesFeature()];
             ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
             var errors = new List<ConfigProblem>(result.Errors);
@@ -95,6 +95,44 @@ public sealed class ConfigTests : ProxyTest
         Assert.Equal("1", backend.Last.Header("X-Own"));
         Assert.Null(backend.Last.Header("X-Server"));
         Assert.Equal("deep", Body(await server.ExchangeAsync(Request("/own/deep"))));
+    }
+
+    [Theory]
+    [InlineData("php_pool app { server 127.0.0.1:9000; }", "php:app", null)]
+    [InlineData("php_pool app { server 127.0.0.1:9000; }", "php:other", "there is no php_pool \"other\"")]
+    [InlineData("", "php:app", "there is no php_pool \"app\"")]
+    [InlineData("php_pool app { server nowhere; }", "php:app", "is not an address")]
+    [InlineData("php_pool app { server http://a:1; }", "php:app", "is not an address")]
+    [InlineData("php_mode managed; php_pool app { }", "php:app", "needs a file of its own")]
+    public void Checks_php_pools(string main, string address, string? expected)
+    {
+        IReadOnlyList<ConfigProblem> errors = Load($"server {{ location / {{ fastcgi_pass {address}; }} }}", main).Errors;
+        if (expected is null)
+        {
+            Assert.Empty(errors);
+        }
+        else
+        {
+            Assert.Contains(errors, e => e.ToString().Contains(expected, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void A_managed_pool_needs_its_service_and_account()
+    {
+        string file = Path.Combine(Directory.CreateTempSubdirectory("nws-").FullName, "nwsnone.conf");
+        try
+        {
+            File.WriteAllText(file, "php_pool nwsnone { }");
+            ConfigProblem error = Assert.Single(Load("server { location / { fastcgi_pass php:nwsnone; } }", $"php_mode managed; include \"{file.Replace('\\', '/')}\";").Errors);
+
+            // The message has the command that repairs it.
+            Assert.Contains(OperatingSystem.IsWindows() ? @"tools\windows\New-PhpPool.ps1 -Name nwsnone" : "tools/linux/new-php-pool.sh --name nwsnone", error.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
     }
 
     [Theory]

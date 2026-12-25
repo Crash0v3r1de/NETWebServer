@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Publishes the program as a native executable for this system and reports its size.
+  Publishes the programs as native executables for this system and reports their size.
 #>
 [CmdletBinding()]
 param([string]$Runtime = 'win-x64')
@@ -17,9 +17,11 @@ if ((Test-Path "$installer\vswhere.exe") -and ($env:PATH -notlike "*$installer*"
 $commit = git -C $root rev-parse --short=12 HEAD
 if (git -C $root status --porcelain) { $commit += '-modified' }
 
-Write-Host '== Publish netwebserver'
-dotnet publish "$root\src\Hosts\NETWebServer.Server" -c Release -r $Runtime -v quiet --nologo "-p:SourceRevisionId=$commit"
-if ($LASTEXITCODE -ne 0) { throw "publish failed with exit code $LASTEXITCODE" }
+foreach ($project in 'NETWebServer.Server', 'NETWebServer.PhpHost') {
+    Write-Host "== Publish $project"
+    dotnet publish "$root\src\Hosts\$project" -c Release -r $Runtime -v quiet --nologo "-p:SourceRevisionId=$commit"
+    if ($LASTEXITCODE -ne 0) { throw "publish failed with exit code $LASTEXITCODE" }
 
-$folder = "$root\artifacts\windows\publish\NETWebServer.Server\release_$Runtime"
-Get-ChildItem $folder -File | Where-Object Extension -ne '.pdb' | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
+    $folder = "$root\artifacts\windows\publish\$project\release_$Runtime"
+    Get-ChildItem $folder -File | Where-Object Extension -ne '.pdb' | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.Name }
+}

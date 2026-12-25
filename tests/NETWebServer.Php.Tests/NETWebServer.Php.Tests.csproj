@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- To compare our command lines with what Windows makes of them -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Core/NETWebServer.Core.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <ProjectReference Include="../../src/Foundation/NETWebServer.Platform.Process/NETWebServer.Platform.Process.csproj" />
+    <ProjectReference Include="../../src/Http/NETWebServer.Net/NETWebServer.Net.csproj" />
+    <ProjectReference Include="../../src/Php/NETWebServer.Php.Contracts/NETWebServer.Php.Contracts.csproj" />
+    <ProjectReference Include="../../src/Hosts/NETWebServer.PhpHost/NETWebServer.PhpHost.csproj" />
+  </ItemGroup>
+</Project>

@@ -14,7 +14,8 @@ internal static class ScriptCheck
     /// <param name="file">The absolute path of the script.</param>
     /// <param name="root">The document root.</param>
     /// <param name="extensions">The allowed endings, each with its dot.</param>
-    public static string? Refuse(ReadOnlySpan<byte> file, ReadOnlySpan<byte> root, string[] extensions)
+    /// <param name="denied">Folders inside the root where nothing may run, each with a separator at its end.</param>
+    public static string? Refuse(ReadOnlySpan<byte> file, ReadOnlySpan<byte> root, string[] extensions, string[] denied)
     {
         if (file.Contains((byte)0) || !System.Text.Unicode.Utf8.IsValid(file))
         {
@@ -54,6 +55,13 @@ internal static class ScriptCheck
         if (!real.StartsWith(ContentFile.Join(realRoot, ""), StringComparison.Ordinal) || !HasExtension(real, extensions))
         {
             return "it is a link to a file that must not be run";
+        }
+
+        // The real place counts, so that a link does not lead around the rule.
+        string inside = real[ContentFile.Join(realRoot, "").Length..];
+        if (Array.Exists(denied, d => inside.StartsWith(d, StringComparison.OrdinalIgnoreCase)))
+        {
+            return "it is in a folder where no script may run (\"php_deny\")";
         }
 
         // Rules about paths compare names exactly, so the file must not answer to other names as well.

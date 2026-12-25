@@ -5,7 +5,7 @@ Installs or updates NETWebServer as a Windows service with its own account.
 .DESCRIPTION
 The service runs as "NT SERVICE\NETWebServer". Windows manages this account: it has no password,
 cannot sign in, and is not an administrator. It can read the configuration and the web pages, and
-write only to the log and run directories.
+write only to the log, run and temp directories.
 
 An existing configuration is never changed. Run the script again to update the program.
 Run it as administrator. With -WhatIf it only shows what it would do, and needs no privileges.
@@ -53,7 +53,10 @@ $ports = @($FirewallPorts -split ',' | Where-Object { $_ } | ForEach-Object {
 
 function Invoke-Tool([string]$Description, [string]$File, [string[]]$Arguments) {
     if ($PSCmdlet.ShouldProcess($Description, "$File $($Arguments -join ' ')")) {
+        # With redirected output, Windows PowerShell would take any message for a failure.
+        $ErrorActionPreference = 'Continue'
         $output = & $File @Arguments
+        $ErrorActionPreference = 'Stop'
         if ($LASTEXITCODE -ne 0) {
             throw "$File failed with code ${LASTEXITCODE}: $($output -join ' ')"
         }
@@ -88,6 +91,12 @@ if (Test-Path -LiteralPath $DataDirectory) {
     if ($owner -notin 'S-1-5-18', 'S-1-5-32-544') {
         throw "$DataDirectory exists and does not belong to the administrators. Check what is in it, then delete it or change its owner."
     }
+}
+
+$config = Join-Path $DataDirectory 'conf\netwebserver.conf'
+if (Test-Path -LiteralPath $config) {
+    # Before the running server is stopped: it could not start again with a configuration that is not valid.
+    Invoke-Tool 'Check the existing configuration' $Program @('-t', '-p', $DataDirectory)
 }
 
 $existing = Get-Service -Name $service -ErrorAction SilentlyContinue
@@ -128,15 +137,14 @@ Invoke-Tool 'Restart after a crash' 'sc.exe' @('failure', $service, 'reset=', '8
 Invoke-Tool 'Remove every privilege that is not needed' 'sc.exe' @('privs', $service, 'SeChangeNotifyPrivilege')
 
 Write-Host "== Data in $DataDirectory"
-foreach ($name in 'conf', 'logs', 'run', 'html') {
+foreach ($name in 'conf', 'logs', 'run', 'temp', 'html') {
     New-Item -ItemType Directory -Force -Path (Join-Path $DataDirectory $name) | Out-Null
 }
 Set-Access $DataDirectory 'RX'
-foreach ($name in 'logs', 'run') {
+foreach ($name in 'logs', 'run', 'temp') {
     Set-Access (Join-Path $DataDirectory $name) 'M'
 }
 
-$config = Join-Path $DataDirectory 'conf\netwebserver.conf'
 if (Test-Path -LiteralPath $config) {
     Write-Host '   netwebserver.conf exists and is not changed'
 }

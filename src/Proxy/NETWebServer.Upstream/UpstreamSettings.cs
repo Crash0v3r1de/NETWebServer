@@ -48,6 +48,9 @@ public sealed record UpstreamSettings(string Name, IReadOnlyList<UpstreamServer>
     public int QueueLength { get; init; }
 
     public TimeSpan QueueTimeout { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>The status for clients when no server can take a request.</summary>
+    public int BusyStatus { get; init; } = 502;
 }
 
 /// <summary>What connections to other servers need from the process.</summary>

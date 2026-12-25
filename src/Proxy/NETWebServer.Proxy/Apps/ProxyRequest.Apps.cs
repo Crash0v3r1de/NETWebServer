@@ -41,7 +41,7 @@ internal sealed partial class ProxyRequest : IErrorOutput
         }
 
         ReadOnlySpan<byte> script = app.CheckedScript.Evaluate(_exchange).Span;
-        if (ScriptCheck.Refuse(script, app.DocumentRoot!.Evaluate(_exchange).Span, app.ScriptExtensions) is not { } reason)
+        if (ScriptCheck.Refuse(script, app.DocumentRoot!.Evaluate(_exchange).Span, app.ScriptExtensions, app.DeniedFolders) is not { } reason)
         {
             return false;
         }

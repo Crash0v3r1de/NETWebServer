@@ -17,6 +17,9 @@ This is one of the two projects allowed to use P/Invoke and `unsafe`. Each entry
 | `geteuid` | Linux | Local sockets accept commands only from this account and root (`LocalSocket`) |
 | `CreateFileW`, `GetFileType`, `GetFileInformationByHandle`, `GetFinalPathNameByHandleW` | Windows | Content files: open the exact name without the clean-up of dots, spaces and device names, then check the real name |
 | `StartServiceCtrlDispatcherW`, `RegisterServiceCtrlHandlerExW`, `SetServiceStatus` | Windows | Run as a service (`WindowsService`); .NET has this only in a package |
+| `CreateFileW`, `GetSecurityInfo`, `PeekNamedPipe`, `LocalFree` | Windows | Connect to a pipe of another account so that it cannot act as this one, and check who owns it (`LocalPipe`) |
+| `OpenSCManagerW`, `OpenServiceW`, `QueryServiceConfigW`, `QueryServiceConfig2W`, `CloseServiceHandle` | Windows | Read how the service of a PHP pool is set up (`ServiceAccount`); .NET has this only in a package |
+| `statx` | Linux | The owner and group of a key file (`OtherAccount`), which .NET does not tell |
 | `RegisterEventSourceW`, `ReportEventW`, `DeregisterEventSource` | Windows | Report why a service could not start, before its own log is open |
 
 `AllowUnsafeBlocks` is on only for the code that `LibraryImport` generates. There is no hand-written unsafe code.

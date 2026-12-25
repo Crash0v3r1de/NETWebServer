@@ -103,6 +103,14 @@ public sealed class TlsSettings : IConfigSettings
             context.Error(0, $"cannot read \"{path}\": {e.Message}");
         }
 
+        ConfigScope root = context.Scope;
+        while (root.Outer is { } outer)
+        {
+            root = outer;
+        }
+
+        root.Get<KeyFiles>().Add(path);
+
         return path;
     }
 
@@ -163,5 +171,19 @@ public sealed class TlsSettings : IConfigSettings
         }
 
         Of(context)._verification = found;
+    }
+}
+
+/// <summary>Every private key that the configuration names, kept in the outermost block.</summary>
+public sealed class KeyFiles : IConfigSettings
+{
+    private readonly HashSet<string> _paths = [];
+
+    public IReadOnlyCollection<string> Paths => _paths;
+
+    public void Add(string path) => _paths.Add(path);
+
+    public void InheritFrom(IConfigSettings? outer)
+    {
     }
 }

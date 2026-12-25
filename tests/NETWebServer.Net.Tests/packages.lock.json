@@ -135,6 +135,13 @@
       "netwebserver.net": {
         "type": "Project",
         "dependencies": {
+          "NETWebServer.Core": "[0.1.0, )",
+          "NETWebServer.Platform": "[0.1.0, )"
+        }
+      },
+      "netwebserver.platform": {
+        "type": "Project",
+        "dependencies": {
           "NETWebServer.Core": "[0.1.0, )"
         }
       }

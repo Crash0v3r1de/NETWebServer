@@ -1,9 +1,11 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using NETWebServer.Core;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
+using NETWebServer.Platform;
 using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Upstream;
@@ -130,16 +132,13 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         }
 
         long started = Environment.TickCount64;
-        (Socket? socket, SocketError error) = await Connector.ConnectAsync(peer.Address, services.Timers, timeoutMs).ConfigureAwait(false);
-        if (socket is null)
+        (Transport? opened, UpstreamProblem problem, string? reason) = await ConnectAsync(peer.Address, services.Timers, timeoutMs).ConfigureAwait(false);
+        if (opened is not { } transport)
         {
             services.Budget.Release(MemoryUse.Connections, BytesPerConnection);
-            return error == SocketError.TimedOut
-                ? new ConnectResult(null, UpstreamProblem.Timeout, "it did not accept the connection in time")
-                : new ConnectResult(null, UpstreamProblem.Error, $"cannot connect: {error}");
+            return new ConnectResult(null, problem, reason);
         }
 
-        Transport transport = new SocketTransport(socket);
         if (tls is not null)
         {
             transport = new TlsClientTransport(transport, tls, tlsName, services.Budget);
@@ -162,6 +161,29 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
         connection.BeginRequest();
         return new ConnectResult(connection, UpstreamProblem.None, null);
+    }
+
+    private static async ValueTask<(Transport? Transport, UpstreamProblem Problem, string? Reason)> ConnectAsync(EndPoint address, TimerWheel timers, long timeoutMs)
+    {
+        const string TooLate = "it did not accept the connection in time";
+        if (address is PipeEndPoint pipe && OperatingSystem.IsWindows())
+        {
+            (PipeTransport? connected, PipeError problem) = await PipeTransport.ConnectAsync(pipe, timeoutMs).ConfigureAwait(false);
+            return problem switch
+            {
+                PipeError.None => (connected, UpstreamProblem.None, null),
+                PipeError.Busy => (null, UpstreamProblem.Timeout, TooLate),
+                PipeError.NotFound => (null, UpstreamProblem.Error, "cannot connect: nothing has created the pipe; is the service running?"),
+                PipeError.Denied => (null, UpstreamProblem.Error, "cannot connect: this account may not use the pipe"),
+                PipeError.WrongOwner => (null, UpstreamProblem.Error, "the pipe was created by another account than expected, so nothing was sent to it"),
+                _ => (null, UpstreamProblem.Error, "cannot connect to the pipe"),
+            };
+        }
+
+        (Socket? socket, SocketError error) = await Connector.ConnectAsync(address, timers, timeoutMs).ConfigureAwait(false);
+        return socket is not null ? (new SocketTransport(socket), UpstreamProblem.None, null)
+            : error == SocketError.TimedOut ? (null, UpstreamProblem.Timeout, TooLate)
+            : (null, UpstreamProblem.Error, $"cannot connect: {error}");
     }
 
     void ITimeoutHandler.OnTimeout()

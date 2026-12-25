@@ -4,7 +4,7 @@ NETWebServer speaks FastCGI, uwsgi, SCGI and the memcached protocol. The directi
 
 ## PHP
 
-PHP runs in its own process, for example PHP-FPM.
+PHP always runs in its own process. NETWebServer can start and watch it, which `docs/php.md` explains and which works in the same way on Windows and Linux. This page is about PHP that something else runs, for example PHP-FPM:
 
 ```nginx
 upstream php {
@@ -35,6 +35,7 @@ Before PHP is asked, the server checks `SCRIPT_FILENAME` itself. The answer is 4
 | Directive | Meaning |
 |---|---|
 | `fastcgi_script_extensions .php .phtml;` | Other allowed endings |
+| `php_deny uploads;` | Folders in the document root where no script runs, such as those with uploaded files |
 | `fastcgi_script_check off;` | No check. Needed if PHP sees other paths than the server, for example in a container, or if the application is not PHP. Then `security.limit_extensions` of PHP-FPM is the only protection. |
 | `fastcgi_split_path_info ^(.+?\.php)(/.*)$;` | For addresses such as `/index.php/news/5` |
 

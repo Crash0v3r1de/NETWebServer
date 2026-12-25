@@ -44,6 +44,9 @@ internal sealed class AppSettings
 
     public string[] ScriptExtensions { get; init; } = [];
 
+    /// <summary>Folders inside the document root where nothing may run.</summary>
+    public string[] DeniedFolders { get; init; } = [];
+
     /// <summary>The key to look up in memcached.</summary>
     public ValueTemplate? Key { get; init; }
 
