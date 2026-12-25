@@ -44,6 +44,9 @@ internal sealed class UpstreamSet : IServerResource, IMetricsSource
     /// <summary>Adds an <c>upstream</c> block. Returns false if the name is taken.</summary>
     public bool TryAdd(GroupUse group) => _blocks.TryAdd(group.Settings.Name, group);
 
+    /// <summary>The <c>upstream</c> block with this name, or null.</summary>
+    public GroupUse? FindBlock(string name) => _blocks.GetValueOrDefault(name);
+
     /// <summary>Finds or makes the group for a <c>proxy_pass</c> without variables.</summary>
     public GroupUse Find(ProxyTarget target)
     {
@@ -265,6 +268,15 @@ internal sealed record ProxyTarget(bool IsSecure, string Host, int Port, string 
         int port = colon < 0 ? -1 : int.Parse(authority.AsSpan(colon + 1), System.Globalization.CultureInfo.InvariantCulture);
         return new ProxyTarget(isSecure, host, port, authority, pathAndQuery, null);
     }
+
+    /// <summary>
+    /// Reads the address of a server that does not speak HTTP, which has no path. Returns null if
+    /// it is not valid.
+    /// </summary>
+    /// <param name="text">Such as <c>host:port</c> or <c>unix:/path</c>.</param>
+    /// <param name="isSecure">Whether TLS is used.</param>
+    public static ProxyTarget? ParseServer(string text, bool isSecure) =>
+        Parse((isSecure ? "https://" : "http://") + text) is { Uri: "" } target ? target : null;
 
     /// <summary>The address, if the host is an IP address and not a name.</summary>
     public static EndPoint? TryParseAddress(string host, int port)

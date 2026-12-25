@@ -13,6 +13,8 @@ public delegate bool VariableGetter(HttpExchange exchange, ref ByteWriter writer
 /// <summary>The <c>$name</c> variables, looked up by name once when the configuration loads.</summary>
 public static class Variables
 {
+    private static readonly string Version = typeof(Variables).Assembly.GetName().Version!.ToString(3);
+
     private static readonly FrozenDictionary<string, VariableGetter> Known = new Dictionary<string, VariableGetter>
     {
         ["remote_addr"] = static (e, ref w) =>
@@ -124,6 +126,9 @@ public static class Variables
             return true;
         },
         ["hostname"] = HostName(),
+
+        // The parameter files that come with nginx use it. It is the version of this server.
+        ["nginx_version"] = static (_, ref w) => Text(Version, ref w),
 
         ["https"] = static (e, ref w) => e.IsSecure && Bytes("on"u8, ref w),
         ["ssl_protocol"] = static (e, ref w) => e.Tls is not null && Bytes(e.Tls.Protocol == SslProtocols.Tls13 ? "TLSv1.3"u8 : "TLSv1.2"u8, ref w),

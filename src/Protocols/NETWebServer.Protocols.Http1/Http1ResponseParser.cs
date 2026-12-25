@@ -28,6 +28,10 @@ public sealed class Http1ResponseParser
     private bool _haveStatusLine;
     private bool _close;
     private bool _keepAlive;
+    private bool _isCgi;
+    private bool _allowsBareFeed;
+    private bool _haveStatusHeader;
+    private bool _haveLocation;
 
     public Http1ResponseParser(int maxHeaders)
     {
@@ -59,17 +63,26 @@ public sealed class Http1ResponseParser
     /// <summary>Whether the Connection header names Upgrade.</summary>
     public bool WantsUpgrade { get; private set; }
 
-    public void Reset()
+    /// <param name="isCgi">
+    /// Whether to read the form that applications send (RFC 3875, section 6): a Status header
+    /// instead of a status line, and lines that may end with a line feed alone. Many uwsgi and SCGI
+    /// servers send a status line all the same, and then the usual rules of HTTP hold.
+    /// </param>
+    public void Reset(bool isCgi = false)
     {
+        _isCgi = isCgi;
+        _allowsBareFeed = isCgi;
+        _haveStatusHeader = false;
+        _haveLocation = false;
         _headerCount = 0;
         _lineStart = 0;
         _scanned = 0;
         _haveStatusLine = false;
-        _close = false;
+        _close = isCgi;
         _keepAlive = false;
         Error = Http1Error.None;
         Consumed = 0;
-        Status = 0;
+        Status = isCgi ? 200 : 0;
         MinorVersion = 1;
         ContentLength = -1;
         IsChunked = false;
@@ -101,6 +114,24 @@ public sealed class Http1ResponseParser
             buffer = buffer[..maxHeadBytes];
         }
 
+        if (_isCgi && !_haveStatusLine)
+        {
+            ReadOnlySpan<byte> start = "HTTP/"u8;
+            if (buffer.StartsWith(start))
+            {
+                _isCgi = false;
+                Status = 0;
+            }
+            else if (start.StartsWith(buffer))
+            {
+                return buffer.Length == maxHeadBytes ? Fail(Http1Error.HeadTooLarge) : ParseStatus.NeedMore;
+            }
+            else
+            {
+                _haveStatusLine = true;
+            }
+        }
+
         // Refuse something that is not HTTP at once instead of waiting for a line end.
         if (!_haveStatusLine && !"HTTP/1."u8.StartsWith(buffer[..Math.Min(buffer.Length, 7)]))
         {
@@ -118,12 +149,13 @@ public sealed class Http1ResponseParser
 
             feed += _scanned;
             _scanned = feed + 1;
-            if (feed == _lineStart || buffer[feed - 1] != '\r')
+            bool hasReturn = feed > _lineStart && buffer[feed - 1] == '\r';
+            if (!hasReturn && !_allowsBareFeed)
             {
                 return Fail(Http1Error.BareLineFeed);
             }
 
-            var line = new ByteRange((ushort)_lineStart, (ushort)(feed - 1 - _lineStart));
+            var line = new ByteRange((ushort)_lineStart, (ushort)(feed - (hasReturn ? 1 : 0) - _lineStart));
             _lineStart = _scanned;
             if (line.Length == 0 && _haveStatusLine)
             {
@@ -177,6 +209,17 @@ public sealed class Http1ResponseParser
 
         _headers[_headerCount++] = field;
         ReadOnlySpan<byte> value = field.Value.In(buffer);
+        if (_isCgi)
+        {
+            ReadOnlySpan<byte> name = field.Name.In(buffer);
+            if (Ascii.EqualsIgnoreCase(name, "status"u8))
+            {
+                return ParseStatusHeader(value);
+            }
+
+            _haveLocation |= Ascii.EqualsIgnoreCase(name, "location"u8);
+        }
+
         switch (field.Known)
         {
             case KnownHeader.ContentLength when ContentLength >= 0:
@@ -190,6 +233,9 @@ public sealed class Http1ResponseParser
 
                 ContentLength = length;
                 return true;
+
+            case KnownHeader.TransferEncoding when _isCgi:
+                return Refuse(Http1Error.UnsupportedTransferEncoding);
 
             case KnownHeader.TransferEncoding when IsChunked:
                 return Refuse(Http1Error.DuplicateTransferEncoding);
@@ -212,8 +258,29 @@ public sealed class Http1ResponseParser
         }
     }
 
+    private bool ParseStatusHeader(ReadOnlySpan<byte> value)
+    {
+        if (_haveStatusHeader || value.Length < 3 || (value.Length > 3 && value[3] != ' ')
+            || !HttpSyntax.TryParseLength(value[..3], out long status) || status < 200)
+        {
+            return Refuse(Http1Error.InvalidStatusLine);
+        }
+
+        _haveStatusHeader = true;
+        Status = (int)status;
+        return true;
+    }
+
     private bool Finish()
     {
+        if (_isCgi)
+        {
+            Status = _haveLocation && !_haveStatusHeader ? 302 : Status;
+
+            // Without any header it is not an answer but the remains of one.
+            return _headerCount > 0 || Refuse(Http1Error.InvalidStatusLine);
+        }
+
         if (!IsChunked)
         {
             return true;

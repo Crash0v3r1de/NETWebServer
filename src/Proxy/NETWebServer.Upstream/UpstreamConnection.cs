@@ -54,6 +54,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     private readonly string _tlsName;
     private readonly Transport _transport;
     private readonly TimerNode _timer;
+    private readonly Func<Transport, Translator>? _wrap;
     private readonly Http1ResponseParser _parser = new(MaxHeaders);
     private readonly long _openedAt = Environment.TickCount64;
     private volatile bool _idle;
@@ -71,17 +72,22 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     private ResponseBody _body;
     private long _remaining;
 
-    private UpstreamConnection(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, Transport transport)
+    private UpstreamConnection(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, Transport transport, Func<Transport, Translator>? wrap)
     {
         Peer = peer;
         _services = services;
         _tls = tls;
         _tlsName = tlsName;
-        _transport = transport;
+        _wrap = wrap;
+        Translator = wrap?.Invoke(transport);
+        _transport = Translator ?? transport;
         _timer = new TimerNode(this);
     }
 
     public Peer Peer { get; }
+
+    /// <summary>What stands between the server's protocol and HTTP, or null if the server speaks HTTP.</summary>
+    public Translator? Translator { get; }
 
     /// <summary>What went wrong, once something has.</summary>
     public UpstreamProblem Problem { get; private set; }
@@ -112,11 +118,11 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
     /// <summary>Whether another request can use the connection.</summary>
     private bool CanKeep =>
         Problem == UpstreamProblem.None && !_late && !_ended && IsBodyDone && _start == _end
-        && _parser.KeepAlive && _parser.Status >= 200
+        && (Translator?.CanReuse ?? _parser.KeepAlive) && _parser.Status >= 200
         && _requests < Peer.Group.Settings.RequestsPerConnection
         && Environment.TickCount64 - _openedAt < Peer.Group.Settings.MaxAge.TotalMilliseconds;
 
-    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs)
+    internal static async ValueTask<ConnectResult> OpenAsync(Peer peer, UpstreamServices services, TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap)
     {
         if (!services.Budget.TryCharge(MemoryUse.Connections, BytesPerConnection))
         {
@@ -139,7 +145,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
             transport = new TlsClientTransport(transport, tls, tlsName, services.Budget);
         }
 
-        var connection = new UpstreamConnection(peer, services, tls, tlsName, transport);
+        var connection = new UpstreamConnection(peer, services, tls, tlsName, transport, wrap);
         if (tls is not null)
         {
             // The handshake is part of connecting and shares its time.
@@ -215,9 +221,10 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
     /// <summary>
     /// Whether the server has already answered or closed the connection while the request is still
-    /// being sent. With TLS this is not known, because other messages arrive as well.
+    /// being sent. With TLS this is not known, because other messages arrive as well. Applications
+    /// may answer while they still read, so for them it is always false.
     /// </summary>
-    public bool HasEarlyAnswer => _tls is null && _transport.IsReadable(out _);
+    public bool HasEarlyAnswer => _tls is null && Translator is null && _transport.IsReadable(out _);
 
     /// <summary>Sends part of a request. Returns false if that failed; there may still be a response that explains why.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -266,7 +273,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         Problem = _late ? Problem : UpstreamProblem.None;
         for (int interim = 0; interim <= MaxInterim; interim++)
         {
-            _parser.Reset();
+            _parser.Reset(isCgi: Translator is not null);
             ParseStatus status;
             while ((status = _parser.Parse(_input.IsEmpty ? default : _input.Span[_start.._end], maxHeadBytes)) == ParseStatus.NeedMore)
             {
@@ -379,7 +386,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
     // --- Waiting for the next request ---
 
-    internal bool Fits(TlsClient? tls, string tlsName) => ReferenceEquals(tls, _tls) && (tls is null || tlsName == _tlsName);
+    internal bool Fits(TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap) => wrap == _wrap && ReferenceEquals(tls, _tls) && (tls is null || tlsName == _tlsName);
 
     internal void Sleep()
     {
@@ -410,7 +417,7 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         BytesReceived = 0;
         BytesSent = 0;
         _body = ResponseBody.None;
-        _parser.Reset();
+        _parser.Reset(isCgi: Translator is not null);
     }
 
     // --- Details ---
@@ -482,6 +489,11 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
             _body = ResponseBody.None;
             _ended = true;
             return true;
+        }
+
+        if (Translator?.Problem is { } broken)
+        {
+            return Fail(UpstreamProblem.InvalidResponse, broken);
         }
 
         return Fail(UpstreamProblem.Error, result.Ok ? "it closed the connection too early" : $"receiving the response failed: {result.Error}");

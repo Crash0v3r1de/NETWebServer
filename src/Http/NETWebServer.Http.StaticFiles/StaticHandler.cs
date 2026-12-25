@@ -6,7 +6,7 @@ using NETWebServer.Platform;
 namespace NETWebServer.Http.StaticFiles;
 
 /// <summary>Answers with a file, a directory's index, or a listing.</summary>
-internal sealed class StaticHandler : IPhaseHandler
+internal sealed class StaticHandler : IPhaseHandler, IContentTypes
 {
     private static readonly byte[] DefaultIndex = "index.html"u8.ToArray();
 
@@ -59,8 +59,7 @@ internal sealed class StaticHandler : IPhaseHandler
             return PhaseResult.Done;
         }
 
-        ReadOnlyMemory<byte> type = _settings.Types.Find(exchange.Path);
-        exchange.ContentType = type.IsEmpty ? _defaultType : type;
+        exchange.ContentType = TypeOf(exchange);
         if (_settings.BrotliStatic == true || _settings.GzipStatic == true)
         {
             exchange.AddHeader("Vary"u8, "Accept-Encoding"u8);
@@ -76,6 +75,12 @@ internal sealed class StaticHandler : IPhaseHandler
 
         await SendAsync(exchange, file).ConfigureAwait(false);
         return PhaseResult.Done;
+    }
+
+    public ReadOnlyMemory<byte> TypeOf(HttpExchange exchange)
+    {
+        ReadOnlyMemory<byte> type = _settings.Types.Find(exchange.Path);
+        return type.IsEmpty ? _defaultType : type;
     }
 
     /// <summary>The root directory for this request, for <c>$document_root</c>.</summary>

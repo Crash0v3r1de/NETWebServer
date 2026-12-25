@@ -141,7 +141,9 @@ public sealed class StaticFilesFeature : IHttpFeature
         }
         else
         {
-            // Only a question mark that is written here starts a query, never one inside a value.
+            // Only a question mark that is written here starts a query, never one inside a value. The
+            // usual "/index.php$is_args$args" means the same.
+            last = last.Replace("${is_args}", "?", StringComparison.Ordinal).Replace("$is_args", "?", StringComparison.Ordinal);
             int mark = last.IndexOf('?', StringComparison.Ordinal);
             ValueTemplate? path = ValueTemplate.Compile(mark < 0 ? last : last[..mark], c, c.ArgCount - 1);
             ValueTemplate? query = mark < 0 ? null : ValueTemplate.Compile(last[(mark + 1)..], c, c.ArgCount - 1);

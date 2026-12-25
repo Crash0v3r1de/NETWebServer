@@ -1,6 +1,6 @@
 # NETWebServer.Proxy
 
-Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `resolver`, `X-Accel-Redirect`, WebSocket.
+Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `resolver`, `X-Accel-Redirect`, WebSocket. The folder `Apps` holds what is different for FastCGI, uwsgi, SCGI and memcached; everything else is shared with HTTP. How to use them is in `docs/application-backends.md`.
 
 - **Input trusted:** the configuration. Both the client's request and the other server's response are untrusted.
 - **Nothing is copied through as bytes.** The request head is written new from what was parsed (`ProxyRequest.WriteHead`). Length, encoding and connection headers are always made here from what is really sent, so both servers agree where a request ends.
@@ -8,6 +8,9 @@ Passes requests to other servers: `proxy_pass`, `proxy_*`, `upstream`, `resolver
 - **Claims about the client** (`X-Forwarded-*`, `X-Real-IP`, `Forwarded`) are removed unless `set_real_ip_from` names the sender. `X-Forwarded-For`, `-Proto` and `-Host` are added without any directive.
 - **Memory:** one 16 KB buffer for each direction of a request, or `proxy_buffers` with `proxy_buffering on`. A slow client stops the reading from the other server. An idle WebSocket holds only the small buffer with its request head.
 - **Other tries** happen only while nothing was sent to the client, and for requests that may have been carried out only if the method allows it (`proxy_next_upstream`).
+
+- **Parameters for applications** (`Apps/ProxyRequest.Apps.cs`): `CONTENT_LENGTH` is that of the body that follows, configured parameters win over headers, and two headers that become the same parameter are refused.
+- **Scripts** are checked before PHP is asked (`Apps/ScriptCheck.cs`): a regular file, inside the document root, with an allowed ending.
 
 Differences from nginx:
 

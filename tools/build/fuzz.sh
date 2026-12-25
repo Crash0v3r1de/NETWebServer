@@ -15,7 +15,7 @@ dotnet publish "$project" -c Release -o "$program/run" -v quiet --nologo
 cp -r "$program/run" "$program/tool"
 dotnet "$program/tool/NETWebServer.Fuzz.dll" --instrument "$program/run"
 
-[[ "$target" == all ]] && targets=(http1-head http1-chunked http1-response dns preface config) || targets=("$target")
+[[ "$target" == all ]] && targets=(http1-head http1-chunked http1-response cgi-response fastcgi memcached dns preface config) || targets=("$target")
 pids=()
 for name in "${targets[@]}"; do
     output="$root/artifacts/linux/fuzz/$name"

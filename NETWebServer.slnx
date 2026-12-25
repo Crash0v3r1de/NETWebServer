@@ -7,6 +7,7 @@
     <Project Path="src/Foundation/NETWebServer.Store/NETWebServer.Store.csproj" />
   </Folder>
   <Folder Name="/src/Protocols/">
+    <Project Path="src/Protocols/NETWebServer.Protocols.Cgi/NETWebServer.Protocols.Cgi.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Dns/NETWebServer.Protocols.Dns.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
     <Project Path="src/Protocols/NETWebServer.Protocols.Preface/NETWebServer.Protocols.Preface.csproj" />

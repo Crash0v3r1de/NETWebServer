@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Upstream;
@@ -50,10 +51,18 @@ public sealed class Peer
     /// <summary>Whether the name no longer leads to this address.</summary>
     internal bool IsRemoved { get; set; }
 
-    /// <summary>Takes a waiting connection that can be used for these TLS settings, or returns null.</summary>
-    public UpstreamConnection? TryTake(TlsClient? tls, string tlsName) => Group.TryTake(this, tls, tlsName);
+    /// <summary>Takes a waiting connection that can be used for these settings, or returns null.</summary>
+    public UpstreamConnection? TryTake(TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap = null) =>
+        Group.TryTake(this, tls, tlsName, wrap);
 
     /// <summary>Opens a new connection.</summary>
-    public ValueTask<ConnectResult> ConnectAsync(TlsClient? tls, string tlsName, long timeoutMs) =>
-        UpstreamConnection.OpenAsync(this, Group.Services, tls, tlsName, timeoutMs);
+    /// <param name="tls">For TLS, or null.</param>
+    /// <param name="tlsName">The name that the certificate must be for.</param>
+    /// <param name="timeoutMs">For everything until a request can be sent.</param>
+    /// <param name="wrap">
+    /// For servers that do not speak HTTP: translates between their protocol and the CGI form of a
+    /// response. The same function must be given to <see cref="TryTake"/>.
+    /// </param>
+    public ValueTask<ConnectResult> ConnectAsync(TlsClient? tls, string tlsName, long timeoutMs, Func<Transport, Translator>? wrap = null) =>
+        UpstreamConnection.OpenAsync(this, Group.Services, tls, tlsName, timeoutMs, wrap);
 }

@@ -3,10 +3,11 @@ using NETWebServer.Http;
 
 namespace NETWebServer.Proxy;
 
-/// <summary>Passes requests to other servers: <c>proxy_pass</c>, <c>upstream</c> and what belongs to them.</summary>
+/// <summary>Passes requests to other servers: <c>proxy_pass</c>, <c>fastcgi_pass</c>, <c>uwsgi_pass</c>,
+/// <c>scgi_pass</c>, <c>memcached_pass</c>, <c>upstream</c> and what belongs to them.</summary>
 public sealed class ProxyFeature : IHttpFeature
 {
-    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. UpstreamConfig.Directives, .. ResolverConfig.Directives];
+    public IReadOnlyList<DirectiveSpec> Directives { get; } = [.. ProxyConfig.Directives, .. AppConfig.AppDirectives, .. UpstreamConfig.Directives, .. ResolverConfig.Directives];
 
     public void UseDocument(ConfigDocument document, ConfigScope root)
     {
@@ -20,9 +21,17 @@ public sealed class ProxyFeature : IHttpFeature
         ArgumentNullException.ThrowIfNull(root);
         root.Inherit<ResolverConfig>();
         root.Inherit<ProxyConfig>();
+        root.Inherit<FastCgiConfig>();
+        root.Inherit<UwsgiConfig>();
+        root.Inherit<ScgiConfig>();
+        root.Inherit<MemcachedConfig>();
     }
 
-    public void DefineVariables(HttpVariables variables) => ProxyVariables.Define(variables);
+    public void DefineVariables(HttpVariables variables)
+    {
+        ProxyVariables.Define(variables);
+        AppVariables.Define(variables);
+    }
 
     public void Check(ConfigScope root, List<ConfigProblem> errors)
     {
@@ -60,19 +69,39 @@ public sealed class ProxyFeature : IHttpFeature
     {
         ArgumentNullException.ThrowIfNull(location);
         ArgumentNullException.ThrowIfNull(handlers);
-        if (location.Get<ProxyConfig>().Built is { } settings)
+        foreach (ProxyConfig config in Protocols(location))
         {
-            handlers.Add(Phase.Content, new ProxyHandler(settings));
-            handlers.Attach(settings.Upstreams);
+            if (config.Built is { } settings)
+            {
+                handlers.Add(Phase.Content, new ProxyHandler(settings));
+                handlers.Attach(settings.Upstreams);
+                if (settings.App is not null)
+                {
+                    handlers.Attach(settings.App);
+                }
+            }
         }
     }
 
     private static void Build(ConfigScope scope, UpstreamSet upstreams, List<ConfigProblem> errors)
     {
-        scope.Get<ProxyConfig>().Build(scope, upstreams, errors);
+        ProxyConfig[] used = [.. Protocols(scope).Where(p => p.Pass is not null)];
+        if (used.Length > 1)
+        {
+            errors.Add(new ConfigProblem(used[1].Pass!.Location, $"\"{used[1].Pass!.Name}\" and \"{used[0].Pass!.Name}\" cannot both be in one location"));
+        }
+
+        foreach (ProxyConfig config in used)
+        {
+            config.Build(scope, upstreams, errors);
+        }
+
         foreach (ConfigScope location in scope.Children.Where(s => s.Context == "location"))
         {
             Build(location, upstreams, errors);
         }
     }
+
+    private static IEnumerable<ProxyConfig> Protocols(ConfigScope scope) =>
+        [scope.Get<ProxyConfig>(), scope.Get<FastCgiConfig>(), scope.Get<UwsgiConfig>(), scope.Get<ScgiConfig>(), scope.Get<MemcachedConfig>()];
 }

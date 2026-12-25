@@ -1,6 +1,7 @@
 using System.Net;
 using NETWebServer.Core;
 using NETWebServer.Logging;
+using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 
 namespace NETWebServer.Upstream;
@@ -172,7 +173,7 @@ public sealed class UpstreamGroup : IDisposable
 
     // --- Idle connections ---
 
-    internal UpstreamConnection? TryTake(Peer peer, TlsClient? tls, string tlsName)
+    internal UpstreamConnection? TryTake(Peer peer, TlsClient? tls, string tlsName, Func<Transport, Translator>? wrap)
     {
         while (true)
         {
@@ -180,7 +181,7 @@ public sealed class UpstreamGroup : IDisposable
             lock (_lock)
             {
                 // The one used last is the one most likely to be open still.
-                int index = peer.Idle.FindLastIndex(c => c.Fits(tls, tlsName));
+                int index = peer.Idle.FindLastIndex(c => c.Fits(tls, tlsName, wrap));
                 if (index < 0)
                 {
                     return null;

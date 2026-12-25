@@ -31,6 +31,9 @@
       "netwebserver.core": {
         "type": "Project"
       },
+      "netwebserver.protocols.cgi": {
+        "type": "Project"
+      },
       "netwebserver.protocols.dns": {
         "type": "Project"
       },

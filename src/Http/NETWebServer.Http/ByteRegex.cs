@@ -139,6 +139,33 @@ public sealed class ByteRegex
         }
     }
 
+    /// <summary>Tests a value and finds its first two groups, without storing anything.</summary>
+    /// <exception cref="HttpFailure">The pattern took too long.</exception>
+    public bool TrySplit(ReadOnlySpan<byte> value, out Range first, out Range second)
+    {
+        first = default;
+        second = default;
+        if (_numbered.Length < 2 || !IsMatch(value))
+        {
+            return false;
+        }
+
+        try
+        {
+            // One character is one byte, so the positions are the same.
+            Match match = _regex.Match(Encoding.Latin1.GetString(value));
+            Group one = match.Groups[_numbered[0]];
+            Group two = match.Groups[_numbered[1]];
+            first = one.Index..(one.Index + one.Length);
+            second = two.Index..(two.Index + two.Length);
+            return true;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            throw TooSlow();
+        }
+    }
+
     private static ReadOnlySpan<byte> ToBytes(Group group, Span<byte> buffer)
     {
         Span<byte> bytes = group.Length <= buffer.Length ? buffer[..group.Length] : new byte[group.Length];

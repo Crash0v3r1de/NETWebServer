@@ -129,6 +129,9 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "netwebserver.protocols.cgi": {
+        "type": "Project"
+      },
       "netwebserver.protocols.dns": {
         "type": "Project"
       },

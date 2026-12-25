@@ -1,4 +1,5 @@
 using NETWebServer.Configuration;
+using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Dns;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Protocols.Preface;
@@ -16,6 +17,9 @@ internal static class Targets
         ["http1-head"] = Http1Head,
         ["http1-chunked"] = Http1Chunked,
         ["http1-response"] = Http1Response,
+        ["cgi-response"] = CgiResponse,
+        ["fastcgi"] = FastCgi,
+        ["memcached"] = Memcached,
         ["dns"] = Dns,
         ["preface"] = Preface,
         ["config"] = Config,
@@ -34,12 +38,16 @@ internal static class Targets
     }
 
     /// <summary>The same result in pieces and at once, and never anything that could be read in two ways.</summary>
-    private static void Http1Response(byte[] input, Random random)
+    private static void Http1Response(byte[] input, Random random) => ReadResponse(input, random, isCgi: false);
+
+    private static void CgiResponse(byte[] input, Random random) => ReadResponse(input, random, isCgi: true);
+
+    private static void ReadResponse(byte[] input, Random random, bool isCgi)
     {
         const int MaxHead = 4096;
-        Response.Reset();
+        Response.Reset(isCgi);
         ParseStatus status = Response.Parse(input, MaxHead);
-        PiecewiseResponse.Reset();
+        PiecewiseResponse.Reset(isCgi);
         ParseStatus piecewise = ParseStatus.NeedMore;
         foreach (int split in (int[])[.. Splits(input, random), input.Length])
         {
@@ -52,7 +60,7 @@ internal static class Targets
             return;
         }
 
-        Require(PiecewiseResponse.Consumed == Response.Consumed && PiecewiseResponse.ContentLength == Response.ContentLength, "pieces gave another length");
+        Require(PiecewiseResponse.Consumed == Response.Consumed && PiecewiseResponse.ContentLength == Response.ContentLength && PiecewiseResponse.Status == Response.Status, "pieces gave another length");
         Require(input.AsSpan(0, Response.Consumed).EndsWith("\n"u8) && Response.Status is >= 100 and <= 999, "the head has no end");
         int framing = 0;
         foreach (ref readonly HeaderField field in Response.Headers)
@@ -62,6 +70,62 @@ internal static class Targets
         }
 
         Require(framing != 3, "two lengths were accepted");
+        Require(!isCgi || !Response.KeepAlive, "an application's connection would be used again");
+    }
+
+    /// <summary>The same data in pieces and at once.</summary>
+    private static void FastCgi(byte[] input, Random random)
+    {
+        string whole = Decode(input, [input.Length]);
+        Require(Decode(input, [.. Splits(input, random), input.Length]) == whole, "pieces gave another result");
+    }
+
+    private static string Decode(byte[] input, int[] ends)
+    {
+        var decoder = new FastCgiDecoder();
+        var output = new System.Text.StringBuilder();
+        var errors = new System.Text.StringBuilder();
+        int start = 0;
+        foreach (int end in ends)
+        {
+            while (true)
+            {
+                ReadOnlySpan<byte> rest = input.AsSpan(start, end - start);
+                FastCgiStatus status = decoder.Read(rest, out int consumed, out Range data);
+                Require(consumed <= rest.Length, "too much was consumed");
+                start += consumed;
+                if (status is FastCgiStatus.Output or FastCgiStatus.ErrorText)
+                {
+                    Require(consumed > 0 && !rest[data].IsEmpty, "no progress");
+                    (status == FastCgiStatus.Output ? output : errors).Append(System.Text.Encoding.Latin1.GetString(rest[data]));
+                    continue;
+                }
+
+                if (status != FastCgiStatus.NeedMore)
+                {
+                    return $"{status}|{output}|{errors}";
+                }
+
+                Require(start == end, "input was left over");
+                break;
+            }
+        }
+
+        return $"NeedMore|{output}|{errors}";
+    }
+
+    private static void Memcached(byte[] input, Random random)
+    {
+        byte[] key = MemcachedReply.MakeKey(input);
+        Require(key.Length <= MemcachedReply.MaxKeyBytes && !key.AsSpan().ContainsAnyInRange((byte)0, (byte)32) && !key.Contains((byte)127), "a key is not safe");
+        MemcachedStatus status = MemcachedReply.Read(input, "key"u8, out int consumed, out _, out long length);
+        Require(consumed <= input.Length && length >= 0, "a length is not valid");
+        Require(status != MemcachedStatus.NeedMore || input.Length < MemcachedReply.MaxLineBytes, "a line never ends");
+        foreach (int split in Splits(input, random))
+        {
+            MemcachedStatus start = MemcachedReply.Read(input.AsSpan(0, split), "key"u8, out int used, out _, out _);
+            Require(start == MemcachedStatus.NeedMore || status == MemcachedStatus.Error || (start == status && used == consumed), "a start gave another result");
+        }
     }
 
     private static void Dns(byte[] input, Random random)

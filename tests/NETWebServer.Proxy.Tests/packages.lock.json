@@ -211,6 +211,9 @@
           "NETWebServer.Core": "[0.1.0, )"
         }
       },
+      "netwebserver.protocols.cgi": {
+        "type": "Project"
+      },
       "netwebserver.protocols.dns": {
         "type": "Project"
       },
@@ -233,6 +236,7 @@
           "NETWebServer.Net": "[0.1.0, )",
           "NETWebServer.Net.Tls": "[0.1.0, )",
           "NETWebServer.Platform": "[0.1.0, )",
+          "NETWebServer.Protocols.Cgi": "[0.1.0, )",
           "NETWebServer.Protocols.Http1": "[0.1.0, )",
           "NETWebServer.Upstream": "[0.1.0, )"
         }

@@ -1,0 +1,57 @@
+using System.Net.Sockets;
+using NETWebServer.Net;
+
+namespace NETWebServer.Upstream;
+
+/// <summary>
+/// Stands between a connection and a server that does not speak HTTP, and turns the server's
+/// answers into the CGI form of a response. This class passes everything on unchanged, which is
+/// right for servers that answer in that form already.
+/// </summary>
+public class Translator : Transport
+{
+    public Translator(Transport inner)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        Inner = inner;
+        Client = inner.Client;
+        Local = inner.Local;
+    }
+
+    /// <summary>Why the answer cannot be used, if the server broke the rules of its protocol.</summary>
+    public string? Problem { get; protected set; }
+
+    /// <summary>Whether the last answer was read to its end, so that the connection can carry another request.</summary>
+    public virtual bool CanReuse => false;
+
+    protected Transport Inner { get; }
+
+    /// <summary>What to return after setting <see cref="Problem"/>.</summary>
+    protected static IoResult Failed => new(0, SocketError.ConnectionReset);
+
+    public override ValueTask<OpenResult> OpenAsync() => Inner.OpenAsync();
+
+    public override ValueTask<IoResult> WaitForDataAsync() => Inner.WaitForDataAsync();
+
+    public override ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer) => Inner.ReceiveAsync(buffer);
+
+    public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => Inner.SendAsync(data);
+
+    public override void AllowBothDirections() => Inner.AllowBothDirections();
+
+    public override bool IsReadable(out bool ended) => Inner.IsReadable(out ended);
+
+    public override ValueTask ShutdownSendAsync() => Inner.ShutdownSendAsync();
+
+    public override void Close() => Inner.Close();
+
+    public override void Abort() => Inner.Abort();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Inner.Dispose();
+        }
+    }
+}

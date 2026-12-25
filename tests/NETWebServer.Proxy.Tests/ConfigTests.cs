@@ -2,6 +2,7 @@ using NETWebServer.Configuration;
 using NETWebServer.Http;
 using NETWebServer.Http.Rewrite;
 using NETWebServer.Http.Server.Tests;
+using NETWebServer.Http.StaticFiles;
 
 namespace NETWebServer.Proxy.Tests;
 
@@ -13,7 +14,7 @@ public sealed class ConfigTests : ProxyTest
         try
         {
             File.WriteAllText(path, $"http {{ {http} }}");
-            IHttpFeature[] features = [new RewriteFeature(), new ProxyFeature()];
+            IHttpFeature[] features = [new RewriteFeature(), new ProxyFeature(), new StaticFilesFeature()];
             ConfigResult result = new ConfigBinder([.. HttpCoreSettings.Directives, .. features.SelectMany(f => f.Directives)]).Bind(ConfigDocument.Load(path));
             var errors = new List<ConfigProblem>(result.Errors);
             HttpConfig.Build(result, features, _ => null, errors)?.Dispose();
@@ -95,4 +96,45 @@ public sealed class ConfigTests : ProxyTest
         Assert.Null(backend.Last.Header("X-Server"));
         Assert.Equal("deep", Body(await server.ExchangeAsync(Request("/own/deep"))));
     }
+
+    [Theory]
+    [InlineData("fastcgi_pass a;", "needs a port")]
+    [InlineData("fastcgi_pass http://a:1;", "is not an address")]
+    [InlineData("fastcgi_pass a:1/x;", "is not an address")]
+    [InlineData("scgi_pass a:1; uwsgi_pass a:1;", "cannot both be in one location")]
+    [InlineData("fastcgi_pass a:1; fastcgi_param PHP_VALUE $args;", "cannot contain variables")]
+    [InlineData("fastcgi_pass a:1; fastcgi_param PHP_ADMIN_VALUE \"x=$http_x\";", "cannot contain variables")]
+    [InlineData("uwsgi_pass a:1; uwsgi_param UWSGI_FILE $uri;", "cannot contain variables")]
+    [InlineData("uwsgi_pass a:1; uwsgi_modifier1 22;", "is not allowed")]
+    [InlineData("fastcgi_pass a:1; fastcgi_keep_conn on;", "is not supported")]
+    [InlineData("fastcgi_pass a:1; fastcgi_split_path_info ^(.+)$;", "needs two groups")]
+    [InlineData("fastcgi_pass a:1; fastcgi_script_extensions php;", "is not an ending")]
+    [InlineData("memcached_pass a:1;", "unknown variable")]
+    public void Reports_errors_for_applications(string location, string expected) =>
+        Assert.Contains(expected, Assert.Single(LoadApps(location).Errors).ToString(), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("fastcgi_pass 10.0.0.1:9000;", "without encryption")]
+    [InlineData("scgi_pass far;", "without encryption")]
+    [InlineData("fastcgi_pass 127.0.0.1:9000; fastcgi_script_check off;", "uploaded picture")]
+    [InlineData("fastcgi_pass $http_x:9000;", "lets clients choose")]
+    public void Warns_about_applications(string location, string expected) =>
+        Assert.Contains(expected, Assert.Single(LoadApps(location).Warnings).ToString(), StringComparison.Ordinal);
+
+    [Theory]
+    [InlineData("fastcgi_pass 127.0.0.1:9000;")]
+    [InlineData("fastcgi_pass [::1]:9000;")]
+    [InlineData("fastcgi_pass unix:/run/php/fpm.sock;")]
+    [InlineData("uwsgi_pass uwsgi://localhost:3031;")]
+    [InlineData("uwsgi_pass suwsgi://app.example:3031;")]
+    [InlineData("scgi_pass near;")]
+    public void Accepts_applications(string location)
+    {
+        (IReadOnlyList<ConfigProblem> errors, IReadOnlyList<ConfigProblem> warnings) = LoadApps(location);
+        Assert.Empty(errors);
+        Assert.Empty(warnings);
+    }
+
+    private static (IReadOnlyList<ConfigProblem> Errors, IReadOnlyList<ConfigProblem> Warnings) LoadApps(string location) =>
+        Load($"upstream near {{ server 127.0.0.1:1; }} upstream far {{ server 127.0.0.1:1; server 10.0.0.1:1; }} server {{ location / {{ {location} }} }}");
 }

@@ -47,6 +47,9 @@ internal sealed class ProxySettings
     /// <summary>The address, if it has no variables.</summary>
     public ProxyTarget? Target { get; init; }
 
+    /// <summary>What is needed for a server that does not speak HTTP, or null.</summary>
+    public AppSettings? App { get; init; }
+
     /// <summary>The servers for <see cref="Target"/>.</summary>
     public GroupUse? Servers { get; init; }
 
@@ -95,6 +98,12 @@ internal sealed class ProxySettings
 
     /// <summary>Where large request bodies are saved first, or null to pass them on as they come.</summary>
     public string? BodyFolder { get; init; }
+
+    /// <summary>Where a body goes whose length the client did not tell, for protocols that must know it first.</summary>
+    public string? UnknownLengthFolder { get; init; }
+
+    /// <summary>Whether the other server finishes its work even if the client is gone.</summary>
+    public bool IgnoresClientAbort { get; init; }
 
     /// <summary>How many 16 KB buffers a response may fill ahead of the client. One means none.</summary>
     public int ReadAheadBuffers { get; init; }

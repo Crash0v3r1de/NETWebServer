@@ -4,6 +4,7 @@ using NETWebServer.Core;
 using NETWebServer.Http;
 using NETWebServer.Logging;
 using NETWebServer.Net.Tls;
+using NETWebServer.Protocols.Cgi;
 using NETWebServer.Protocols.Http1;
 using NETWebServer.Upstream;
 using HttpMethod = NETWebServer.Protocols.Http1.HttpMethod;
@@ -24,13 +25,21 @@ internal struct Attempt(ReadOnlyMemory<byte> address)
 }
 
 /// <summary>Takes one request to another server and brings back the response. It stays with the request until that is logged.</summary>
-internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestCleanup, ITimeoutHandler
+internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestCleanup, ITimeoutHandler
 {
     /// <summary>How often to look whether a waiting client is still there.</summary>
     private const long WatchMs = 1000;
 
     /// <summary>Room for the size line and the end of a chunk.</summary>
     private const int ChunkFrame = 8;
+
+    /// <summary>How the body of a request is divided.</summary>
+    private enum Framing
+    {
+        None,
+        Chunked,
+        FastCgi,
+    }
 
     private readonly RequestBody _body = new();
     private readonly List<Peer> _tried = [];
@@ -53,6 +62,7 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
 
     // The request head, the same for every try.
     private BufferLease _head;
+    private int _headStart;
     private int _headLength;
     private ReadOnlyMemory<byte> _fixedBody;
     private bool _wantsUpgrade;
@@ -94,6 +104,7 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
         _attemptCount = 0;
         _fixedBody = default;
         _isClientGone = false;
+        _errorOutputBytes = 0;
         Target = null;
         SavedHeaders = [];
         pool.Return(this);
@@ -104,11 +115,19 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
     {
         _settings = settings;
         _tried.Clear();
+        if (settings.App is { } app && RefuseEarly(app))
+        {
+            return PhaseResult.Done;
+        }
+
         ReadOnlyMemory<byte> dynamicUri = FindTarget();
-        bool sendsBody = settings.PassBody && settings.Body is null && !_exchange.IsMethodReplaced;
+
+        // memcached would take a body for more commands.
+        bool sendsBody = settings.PassBody && settings.Body is null && settings.App?.Key is null && !_exchange.IsMethodReplaced;
         if (sendsBody)
         {
-            await _body.PrepareAsync(_exchange, settings.BodyFolder).ConfigureAwait(false);
+            await _body.PrepareAsync(
+                _exchange, settings.BodyFolder ?? (_exchange.RequestContentLength < 0 ? settings.UnknownLengthFolder : null)).ConfigureAwait(false);
             if (_body.IsConsumed)
             {
                 throw new HttpFailure(502, "the request body was already passed on and cannot be sent again");
@@ -184,10 +203,10 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
             bool fresh = false;
             while (true)
             {
-                UpstreamConnection? connection = fresh ? null : peer.TryTake(_tls, _tlsName);
+                UpstreamConnection? connection = fresh ? null : peer.TryTake(_tls, _tlsName, _settings.App?.Wrap);
                 if (connection is null)
                 {
-                    ConnectResult result = await peer.ConnectAsync(_tls, _tlsName, _settings.ConnectTimeoutMs).ConfigureAwait(false);
+                    ConnectResult result = await peer.ConnectAsync(_tls, _tlsName, _settings.ConnectTimeoutMs, _settings.App?.Wrap).ConfigureAwait(false);
                     if (result.Connection is null)
                     {
                         // Nothing was sent, so any request can go to another server.
@@ -201,10 +220,15 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
                 }
 
                 _connection = connection;
+                if (connection.Translator is FastCgiTransport records)
+                {
+                    records.ErrorOutput = this;
+                }
+
                 _attempts[index].ConnectMs = Environment.TickCount64 - started;
                 bool isSent = await SendAsync(connection, sendsBody).ConfigureAwait(false);
                 _mayKeep &= isSent;
-                _mayWatch = isSent || !_exchange.HasRequestBody;
+                _mayWatch = (isSent || !_exchange.HasRequestBody) && !_settings.IgnoresClientAbort;
                 StartWatching();
                 bool ok = connection.Problem != UpstreamProblem.Timeout
                     && await connection.ReadHeadAsync(_settings.ReadTimeoutMs, _settings.MaxHeadBytes, _wantsUpgrade).ConfigureAwait(false);
@@ -226,7 +250,7 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
 
                 failed = connection.Problem != UpstreamProblem.NoMemory;
                 _retry = MayRetry(FlagOf(connection.Problem), wasSent: connection.BytesSent > 0);
-                Log(LogLevel.Error, connection.Reason!, peer);
+                Log(LogLevel.Error, connection.Reason! + HintFor(connection), peer);
                 return (null, _attempts[index].Status = StatusOf(connection.Problem));
             }
 
@@ -314,14 +338,16 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
         else
         {
             ReadOnlyMemory<byte> text = _settings.DynamicTarget.Evaluate(_exchange);
-            Target = ProxyTarget.Parse(Encoding.Latin1.GetString(text.Span));
-            if (Target is null || Target.SocketPath is not null)
+            string address = Encoding.Latin1.GetString(text.Span);
+            Target = _settings.App is null ? ProxyTarget.Parse(address) : ProxyTarget.ParseServer(address, isSecure: false);
+            if (Target is null || Target.SocketPath is not null
+                || (_settings.App is not null && Target.Port < 0 && _settings.Upstreams.FindBlock(Target.Host) is null))
             {
-                throw new HttpFailure(500, "\"proxy_pass\" worked out an address that is not valid");
+                throw new HttpFailure(500, "the variables for the server behind the proxy make an address that is not valid");
             }
 
             _group = _settings.Upstreams.FindDynamic(Target.Host, Target.Port, Target.DefaultPort, _settings.Resolver)
-                ?? throw new HttpFailure(503, "too many different addresses are in use by \"proxy_pass\" with variables");
+                ?? throw new HttpFailure(503, "too many different addresses of servers come from variables");
             uri = text[^Target.Uri.Length..];
         }
 
@@ -340,12 +366,24 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
                 throw new HttpFailure(503, "the memory budget is used up");
             }
 
-            var writer = new ByteWriter(_head.Span);
-            WriteHead(ref writer, dynamicUri.Span, sendsBody);
-            if (!writer.Truncated)
+            if (_settings.App is { } app)
             {
-                _headLength = writer.Length;
-                return;
+                if (TryWriteApp(app, _head.Span, sendsBody, out Range range))
+                {
+                    (_headStart, _headLength) = range.GetOffsetAndLength(_head.Length);
+                    return;
+                }
+            }
+            else
+            {
+                var writer = new ByteWriter(_head.Span);
+                WriteHead(ref writer, dynamicUri.Span, sendsBody);
+                if (!writer.Truncated)
+                {
+                    _headStart = 0;
+                    _headLength = writer.Length;
+                    return;
+                }
             }
 
             _head.Return();
@@ -446,16 +484,9 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
         for (int i = 0; i < _exchange.RequestHeaderCount; i++)
         {
             RequestHeader header = _exchange.GetRequestHeader(i);
-            if (header.Known is KnownHeader.Host or KnownHeader.ContentLength or KnownHeader.Expect
-                || HeaderRules.IsHopByHop(header.Name, header.Known)
-                || !HeaderRules.IsPlainName(header.Name, _settings.AllowUnderscores)
-                || (!_exchange.IsPeerTrusted && HeaderRules.IsForwarding(header.Name))
-
-                // Old programs turn this one into a setting for their own outgoing requests (CVE-2016-5385).
-                || Ascii.EqualsIgnoreCase(header.Name, "proxy"u8)
+            if (header.Known == KnownHeader.Host || !MayCross(header)
                 || Ascii.EqualsIgnoreCase(header.Name, "x-forwarded-for"u8)
-                || _settings.SetsHeader(header.Name)
-                || _exchange.IsConnectionHeader(header.Name))
+                || _settings.SetsHeader(header.Name))
             {
                 continue;
             }
@@ -466,6 +497,17 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
             writer.Append("\r\n"u8);
         }
     }
+
+    /// <summary>Whether a header of the client may reach the other server at all.</summary>
+    private bool MayCross(RequestHeader header) =>
+        header.Known is not (KnownHeader.ContentLength or KnownHeader.Expect)
+        && !HeaderRules.IsHopByHop(header.Name, header.Known)
+        && HeaderRules.IsPlainName(header.Name, _settings.AllowUnderscores)
+        && (_exchange.IsPeerTrusted || !HeaderRules.IsForwarding(header.Name))
+
+        // Old programs turn this one into a setting for their own outgoing requests (CVE-2016-5385).
+        && !Ascii.EqualsIgnoreCase(header.Name, "proxy"u8)
+        && !_exchange.IsConnectionHeader(header.Name);
 
     /// <summary>Tells the other server about the client, unless the configuration does that itself.</summary>
     private void WriteForwarding(ref ByteWriter writer)
@@ -560,95 +602,92 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
     {
         long timeout = _settings.SendTimeoutMs;
         BodyKind kind = sendsBody ? _body.Kind : BodyKind.None;
-        bool isChunked = kind == BodyKind.Stream && _body.Length < 0;
-        ReadOnlyMemory<byte> data = _settings.Body is not null ? _fixedBody : kind == BodyKind.None || isChunked ? default : _body.Buffered;
-        if (data.Length <= _head.Length - _headLength)
+        Framing framing = _settings.App?.Protocol == CgiProtocol.FastCgi ? Framing.FastCgi
+            : kind == BodyKind.Stream && _body.Length < 0 ? Framing.Chunked
+            : Framing.None;
+        ReadOnlyMemory<byte> data = _settings.Body is not null ? _fixedBody : kind == BodyKind.None ? default : _body.Buffered;
+        Memory<byte> head = _head.Memory[_headStart..];
+        int frame = framing == Framing.None ? 0 : ChunkFrame;
+        int end = _headLength;
+        if (framing != Framing.Chunked && data.Length + (2 * frame) <= head.Length - end)
         {
             // Head and body in one packet.
-            data.CopyTo(_head.Memory[_headLength..]);
-            if (!await connection.SendAsync(_head.Memory[..(_headLength + data.Length)], timeout).ConfigureAwait(false))
+            if (framing == Framing.FastCgi && !data.IsEmpty)
             {
-                return false;
+                CgiEncoder.WriteRecordHeader(head.Span[end..], FastCgiRecord.Input, data.Length);
+                end += frame;
+            }
+
+            data.CopyTo(head[end..]);
+            end += data.Length;
+            data = default;
+            if (framing == Framing.FastCgi && kind is BodyKind.None or BodyKind.Memory)
+            {
+                CgiEncoder.WriteRecordHeader(head.Span[end..], FastCgiRecord.Input, 0);
+                end += frame;
+                framing = Framing.None;
             }
         }
-        else if (!await connection.SendAsync(_head.Memory[.._headLength], timeout).ConfigureAwait(false)
-            || !await connection.SendAsync(data, timeout).ConfigureAwait(false))
+
+        if (!await connection.SendAsync(head[..end], timeout).ConfigureAwait(false))
         {
             return false;
         }
 
-        switch (kind)
+        if (framing == Framing.None && !await connection.SendAsync(data, timeout).ConfigureAwait(false))
         {
-            case BodyKind.File:
-                return await SendFileAsync(connection).ConfigureAwait(false);
-            case BodyKind.Stream:
-                // From here on the request cannot be sent again.
-                _body.IsConsumed = true;
-                return await SendStreamAsync(connection, isChunked).ConfigureAwait(false);
-            default:
-                return true;
+            return false;
         }
-    }
 
-    private async ValueTask<bool> SendFileAsync(UpstreamConnection connection)
-    {
-        BufferLease buffer = RequestBody.Rent(_exchange);
-        try
+        if (framing == Framing.None && kind is BodyKind.None or BodyKind.Memory)
         {
-            for (long position = 0; position < _body.Length;)
-            {
-                int count = await RandomAccess.ReadAsync(_body.File, buffer.Memory, position).ConfigureAwait(false);
-                if (count == 0)
-                {
-                    throw new HttpFailure(500, "a saved request body is shorter than it was");
-                }
-
-                if (connection.HasEarlyAnswer || !await connection.SendAsync(buffer.Memory[..count], _settings.SendTimeoutMs).ConfigureAwait(false))
-                {
-                    return false;
-                }
-
-                position += count;
-            }
-
             return true;
         }
-        finally
-        {
-            buffer.Return();
-        }
+
+        // After a stream has begun, the request cannot be sent again.
+        _body.IsConsumed |= kind == BodyKind.Stream;
+        return await SendRestAsync(connection, kind, framing, framing == Framing.None ? default : data).ConfigureAwait(false);
     }
 
-    /// <summary>Passes the body on as the client sends it. Returns whether all of it was sent.</summary>
-    private async ValueTask<bool> SendStreamAsync(UpstreamConnection connection, bool isChunked)
+    /// <summary>Sends the body from memory, then from the file or as the client sends it. Returns whether all of it was sent.</summary>
+    private async ValueTask<bool> SendRestAsync(UpstreamConnection connection, BodyKind kind, Framing framing, ReadOnlyMemory<byte> first)
     {
         BufferLease buffer = RequestBody.Rent(_exchange);
         try
         {
-            int data = isChunked ? ChunkFrame : 0;
-            Memory<byte> room = buffer.Memory[data..^(isChunked ? 2 : 0)];
-            ReadOnlyMemory<byte> first = isChunked ? _body.Buffered : default;
+            Memory<byte> room = framing == Framing.None ? buffer.Memory : buffer.Memory[ChunkFrame..^2];
+            long position = 0;
             while (true)
             {
-                int count;
-                if (first.IsEmpty)
-                {
-                    count = await _exchange.ReadBodyAsync(room).ConfigureAwait(false);
-                }
-                else
+                int count = 0;
+                if (!first.IsEmpty)
                 {
                     count = Math.Min(first.Length, room.Length);
                     first[..count].CopyTo(room);
                     first = first[count..];
                 }
+                else if (kind == BodyKind.File && position < _body.Length)
+                {
+                    count = await RandomAccess.ReadAsync(_body.File, room, position).ConfigureAwait(false);
+                    position += count > 0 ? count : throw new HttpFailure(500, "a saved request body is shorter than it was");
+                }
+                else if (kind == BodyKind.Stream)
+                {
+                    count = await _exchange.ReadBodyAsync(room).ConfigureAwait(false);
+                }
 
                 if (count == 0)
                 {
-                    return !isChunked || await connection.SendAsync(LastChunk, _settings.SendTimeoutMs).ConfigureAwait(false);
+                    return framing switch
+                    {
+                        Framing.Chunked => await connection.SendAsync(LastChunk, _settings.SendTimeoutMs).ConfigureAwait(false),
+                        Framing.FastCgi => await connection.SendAsync(LastRecord, _settings.SendTimeoutMs).ConfigureAwait(false),
+                        _ => true,
+                    };
                 }
 
                 // A server that has refused the request may close the connection. Its answer is lost if more is sent then.
-                ReadOnlyMemory<byte> piece = isChunked ? Frame(buffer.Memory, count) : room[..count];
+                ReadOnlyMemory<byte> piece = Frame(framing, buffer.Memory, count);
                 if (connection.HasEarlyAnswer || !await connection.SendAsync(piece, _settings.SendTimeoutMs).ConfigureAwait(false))
                 {
                     return false;
@@ -663,9 +702,29 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
 
     private static readonly ReadOnlyMemory<byte> LastChunk = "0\r\n\r\n"u8.ToArray();
 
-    /// <summary>Puts the size in front of the data, and a line end after it.</summary>
-    private static ReadOnlyMemory<byte> Frame(Memory<byte> buffer, int count)
+    private static readonly ReadOnlyMemory<byte> LastRecord = MakeLastRecord();
+
+    private static byte[] MakeLastRecord()
     {
+        byte[] record = new byte[CgiEncoder.RecordHeaderBytes];
+        CgiEncoder.WriteRecordHeader(record, FastCgiRecord.Input, 0);
+        return record;
+    }
+
+    /// <summary>Puts the size in front of the data, and for a chunk a line end after it.</summary>
+    private static ReadOnlyMemory<byte> Frame(Framing framing, Memory<byte> buffer, int count)
+    {
+        if (framing == Framing.None)
+        {
+            return buffer[..count];
+        }
+
+        if (framing == Framing.FastCgi)
+        {
+            CgiEncoder.WriteRecordHeader(buffer.Span, FastCgiRecord.Input, count);
+            return buffer[..(ChunkFrame + count)];
+        }
+
         Span<byte> size = stackalloc byte[ChunkFrame];
         var writer = new ByteWriter(size);
         writer.AppendFormatted(count, "x");
@@ -695,6 +754,13 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
             return RedirectInside(connection, inside);
         }
 
+        if (_settings.App?.Key is not null && status == 404)
+        {
+            // Nothing found. There is no page to pass on, so "error_page" can lead to the application.
+            ErrorPages.Set(_exchange, 404);
+            return PhaseResult.Done;
+        }
+
         if (_settings.InterceptErrors && status >= 300 && _exchange.Location.HasErrorPage(status))
         {
             byte[]? challenge = status == 401 ? Find(connection, "WWW-Authenticate"u8) : null;
@@ -713,6 +779,10 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
         try
         {
             CopyHeaders(connection);
+            if (_settings.App is { Key: not null } memcached)
+            {
+                DescribeValue(memcached, connection);
+            }
         }
         catch (HttpFailure)
         {
@@ -819,7 +889,8 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
             {
                 _exchange.AddHeader(name, value);
             }
-            else if (field.Known == KnownHeader.ContentLength || HeaderRules.IsHopByHop(name, field.Known)
+            else if (field.Known == KnownHeader.ContentLength || (_settings.App is not null && Ascii.EqualsIgnoreCase(name, "status"u8))
+                || HeaderRules.IsHopByHop(name, field.Known)
                 || _settings.Hides(name) || response.IsNamedByConnection(head, name))
             {
                 continue;
@@ -912,7 +983,9 @@ internal sealed class ProxyRequest(ObjectPool<ProxyRequest> pool) : IRequestClea
     private void SaveHeaders(UpstreamConnection connection)
     {
         ReadOnlySpan<byte> head = connection.Head[..connection.Response.Consumed];
-        SavedHeaders = head[(head.IndexOf((byte)'\n') + 1)..].ToArray();
+
+        // Applications send no status line.
+        SavedHeaders = head[(head.StartsWith("HTTP/"u8) ? head.IndexOf((byte)'\n') + 1 : 0)..].ToArray();
     }
 
     // --- Details ---

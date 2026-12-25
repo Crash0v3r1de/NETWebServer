@@ -4,6 +4,7 @@
     <ProjectReference Include="../../Foundation/NETWebServer.Configuration/NETWebServer.Configuration.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Logging/NETWebServer.Logging.csproj" />
     <ProjectReference Include="../../Foundation/NETWebServer.Platform/NETWebServer.Platform.csproj" />
+    <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Cgi/NETWebServer.Protocols.Cgi.csproj" />
     <ProjectReference Include="../../Protocols/NETWebServer.Protocols.Http1/NETWebServer.Protocols.Http1.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Net/NETWebServer.Net.csproj" />
     <ProjectReference Include="../../Http/NETWebServer.Net.Tls/NETWebServer.Net.Tls.csproj" />

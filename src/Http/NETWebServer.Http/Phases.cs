@@ -34,6 +34,12 @@ public enum PhaseResult
     EnterLocation,
 }
 
+/// <summary>Knows the content type that belongs to the name in a request.</summary>
+public interface IContentTypes
+{
+    ReadOnlyMemory<byte> TypeOf(HttpExchange exchange);
+}
+
 /// <summary>
 /// One step in handling a request. A handler serves many requests at the same time, so it keeps
 /// no state about any of them. It should complete synchronously when it does no I/O.

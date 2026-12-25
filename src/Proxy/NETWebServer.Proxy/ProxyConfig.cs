@@ -8,13 +8,12 @@ using NETWebServer.Protocols.Http1;
 
 namespace NETWebServer.Proxy;
 
-/// <summary>The <c>proxy_*</c> directives of one block.</summary>
-internal sealed class ProxyConfig : IConfigSettings
+/// <summary>The <c>proxy_*</c> directives of one block, and those that the other protocols share with them.</summary>
+internal class ProxyConfig : IConfigSettings
 {
-    private const string BuffersName = "proxy_buffers";
     private const int MaxReadAheadBuffers = 1024;
 
-    private static readonly string[] All = ["http", "server", "location"];
+    protected static readonly string[] All = ["http", "server", "location"];
 
     private static readonly Dictionary<string, NextUpstream> NextNames = new()
     {
@@ -56,6 +55,7 @@ internal sealed class ProxyConfig : IConfigSettings
     private int? _headBytes;
     private bool? _requestBuffering;
     private string? _bodyFolder;
+    private bool? _ignoreAbort;
     private TimeSpan? _connectTimeout;
     private TimeSpan? _sendTimeout;
     private TimeSpan? _readTimeout;
@@ -74,47 +74,74 @@ internal sealed class ProxyConfig : IConfigSettings
 
     public static IReadOnlyList<DirectiveSpec> Directives { get; } =
     [
-        new("proxy_pass", ["location"], 1, 1, SetPass),
+        .. Common("proxy_"),
+        .. Passing("proxy_"),
+        .. Tls("proxy_"),
         new("proxy_method", All, 1, 1, SetMethod),
         new("proxy_set_header", All, 2, 2, AddHeader) { Repeatable = true },
         new("proxy_set_body", All, 1, 1, c => Of(c)._body = ValueTemplate.Compile(c, 0)),
-        new("proxy_pass_request_headers", All, 1, 1, c => Of(c)._passHeaders = c.Flag(0)),
-        new("proxy_pass_request_body", All, 1, 1, c => Of(c)._passBody = c.Flag(0)),
         new("underscores_in_headers", ["http", "server"], 1, 1, c => Of(c)._allowUnderscores = c.Flag(0)),
-        new("proxy_hide_header", All, 1, 1, c => AddName(c, Of(c)._hidden)) { Repeatable = true },
-        new("proxy_pass_header", All, 1, 1, AddPassed) { Repeatable = true },
-        new("proxy_ignore_headers", All, 1, 16, SetIgnored),
-        new("proxy_intercept_errors", All, 1, 1, c => Of(c)._intercept = c.Flag(0)),
         new("proxy_redirect", All, 1, 2, AddRedirect) { Repeatable = true },
-        new("proxy_buffering", All, 1, 1, c => Of(c)._buffering = c.Flag(0)),
-        new(BuffersName, All, 2, 2, SetBuffers),
-        new("proxy_buffer_size", All, 1, 1, SetBufferSize),
-        new("proxy_request_buffering", All, 1, 1, c => Of(c)._requestBuffering = c.Flag(0)),
         new("client_body_temp_path", All, 1, 1, c => Of(c)._bodyFolder = c.Document.ResolvePath(c.Arg(0))),
-        new("proxy_connect_timeout", All, 1, 1, c => Of(c)._connectTimeout = Timeout(c)),
-        new("proxy_send_timeout", All, 1, 1, c => Of(c)._sendTimeout = Timeout(c)),
-        new("proxy_read_timeout", All, 1, 1, c => Of(c)._readTimeout = Timeout(c)),
-        new("proxy_next_upstream", All, 1, 16, SetNext),
-        new("proxy_next_upstream_tries", All, 1, 1, c => Of(c)._tries = (int)c.Number(0, 0, 1000)),
-        new("proxy_next_upstream_timeout", All, 1, 1, c => Of(c)._triesTimeout = c.Time(0)),
         new("proxy_http_version", All, 1, 1, CheckVersion),
-        new("proxy_ssl_certificate", All, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
-        new("proxy_ssl_certificate_key", All, 1, 1, c => Of(c)._key = TlsSettings.KeyPath(c)),
-        new("proxy_ssl_trusted_certificate", All, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
-        new("proxy_ssl_verify", All, 1, 1, SetVerify),
-        new("proxy_ssl_verify_depth", All, 1, 1, c => Of(c)._depth = (int)c.Number(0, 0, 10)),
-        new("proxy_ssl_name", All, 1, 1, c => Of(c)._tlsName = ValueTemplate.Compile(c, 0)),
-        new("proxy_ssl_server_name", All, 1, 1, CheckServerName),
-        new("proxy_ssl_protocols", All, 1, 6, c => Of(c)._protocols = TlsSettings.ReadProtocols(c)),
-        new("proxy_ssl_session_reuse", All, 1, 1, c => Of(c)._resume = c.Flag(0)),
     ];
+
+    /// <summary>What every protocol has.</summary>
+    protected static IEnumerable<DirectiveSpec> Common(string prefix) =>
+    [
+        new(prefix + "pass", ["location"], 1, 1, c => Of(c).SetPass(c)),
+        new(prefix + "buffer_size", All, 1, 1, SetBufferSize),
+        new(prefix + "connect_timeout", All, 1, 1, c => Of(c)._connectTimeout = Timeout(c)),
+        new(prefix + "send_timeout", All, 1, 1, c => Of(c)._sendTimeout = Timeout(c)),
+        new(prefix + "read_timeout", All, 1, 1, c => Of(c)._readTimeout = Timeout(c)),
+        new(prefix + "next_upstream", All, 1, 16, SetNext),
+        new(prefix + "next_upstream_tries", All, 1, 1, c => Of(c)._tries = (int)c.Number(0, 0, 1000)),
+        new(prefix + "next_upstream_timeout", All, 1, 1, c => Of(c)._triesTimeout = c.Time(0)),
+        new(prefix + "ignore_client_abort", All, 1, 1, c => Of(c)._ignoreAbort = c.Flag(0)),
+    ];
+
+    /// <summary>For protocols that carry whole requests and responses.</summary>
+    protected static IEnumerable<DirectiveSpec> Passing(string prefix) =>
+    [
+        new(prefix + "pass_request_headers", All, 1, 1, c => Of(c)._passHeaders = c.Flag(0)),
+        new(prefix + "pass_request_body", All, 1, 1, c => Of(c)._passBody = c.Flag(0)),
+        new(prefix + "hide_header", All, 1, 1, c => AddName(c, Of(c)._hidden)) { Repeatable = true },
+        new(prefix + "pass_header", All, 1, 1, AddPassed) { Repeatable = true },
+        new(prefix + "ignore_headers", All, 1, 16, SetIgnored),
+        new(prefix + "intercept_errors", All, 1, 1, c => Of(c)._intercept = c.Flag(0)),
+        new(prefix + "buffering", All, 1, 1, c => Of(c)._buffering = c.Flag(0)),
+        new(prefix + "buffers", All, 2, 2, SetBuffers),
+        new(prefix + "request_buffering", All, 1, 1, c => Of(c)._requestBuffering = c.Flag(0)),
+    ];
+
+    /// <summary>For protocols that can run over TLS.</summary>
+    protected static IEnumerable<DirectiveSpec> Tls(string prefix) =>
+    [
+        new(prefix + "ssl_certificate", All, 1, 1, c => Of(c)._certificate = c.Document.ResolveConfigPath(c.Arg(0))),
+        new(prefix + "ssl_certificate_key", All, 1, 1, c => Of(c)._key = TlsSettings.KeyPath(c)),
+        new(prefix + "ssl_trusted_certificate", All, 1, 1, c => Of(c)._authorities = c.Document.ResolveConfigPath(c.Arg(0))),
+        new(prefix + "ssl_verify", All, 1, 1, SetVerify),
+        new(prefix + "ssl_verify_depth", All, 1, 1, c => Of(c)._depth = (int)c.Number(0, 0, 10)),
+        new(prefix + "ssl_name", All, 1, 1, c => Of(c)._tlsName = ValueTemplate.Compile(c, 0)),
+        new(prefix + "ssl_server_name", All, 1, 1, CheckServerName),
+        new(prefix + "ssl_protocols", All, 1, 6, c => Of(c)._protocols = TlsSettings.ReadProtocols(c)),
+        new(prefix + "ssl_session_reuse", All, 1, 1, c => Of(c)._resume = c.Flag(0)),
+    ];
+
+    protected virtual string AddressExample => "http://host:port";
+
+    /// <summary>Whether to buffer both directions if nothing is said about it.</summary>
+    protected virtual bool BuffersByDefault => false;
+
+    /// <summary>The directive that chooses the server, if this block has it.</summary>
+    public ConfigDirective? Pass => _pass;
 
     /// <summary>What the location's handler uses, or null if nothing is passed on.</summary>
     public ProxySettings? Built { get; private set; }
 
     public void UseDefaultBodyFolder(string folder) => _bodyFolder ??= folder;
 
-    public void InheritFrom(IConfigSettings? outer)
+    public virtual void InheritFrom(IConfigSettings? outer)
     {
         var from = (ProxyConfig?)outer;
         _headers = _headers.Count > 0 || from is null ? _headers : from._headers;
@@ -133,11 +160,12 @@ internal sealed class ProxyConfig : IConfigSettings
         _allowUnderscores ??= from?._allowUnderscores ?? false;
         _ignored ??= from?._ignored ?? AccelHeaders.None;
         _intercept ??= from?._intercept ?? false;
-        _buffering ??= from?._buffering ?? false;
+        _buffering ??= from?._buffering ?? BuffersByDefault;
         _buffers ??= from?._buffers ?? 8;
         _headBytes ??= from?._headBytes ?? BufferPool.MediumBytes;
-        _requestBuffering ??= from?._requestBuffering ?? false;
+        _requestBuffering ??= from?._requestBuffering ?? BuffersByDefault;
         _bodyFolder ??= from?._bodyFolder;
+        _ignoreAbort ??= from?._ignoreAbort ?? false;
         _connectTimeout ??= from?._connectTimeout ?? TimeSpan.FromSeconds(5);
         _sendTimeout ??= from?._sendTimeout ?? TimeSpan.FromSeconds(60);
         _readTimeout ??= from?._readTimeout ?? TimeSpan.FromSeconds(60);
@@ -163,14 +191,28 @@ internal sealed class ProxyConfig : IConfigSettings
         }
 
         HttpCoreSettings core = scope.Get<HttpCoreSettings>();
-        ProxyTarget? target = _dynamicTarget is null ? ProxyTarget.Parse(_target) : null;
+        ProxyConfig shared = scope.Get<ProxyConfig>();
+        string folder = shared._bodyFolder!;
+        AppSettings? app = BuildApp();
+        ProxyTarget? target = _dynamicTarget is null ? ParseTarget(_target) : null;
+        if (target is null && _dynamicTarget is null)
+        {
+            // Reported already.
+            return;
+        }
+
+        if (app is not null && target is not null)
+        {
+            CheckServers(target, upstreams, errors);
+        }
+
         if (target is { Uri: not "" } && (core.LocationRegex is not null || core.LocationModifier == "@"))
         {
             errors.Add(new ConfigProblem(_pass.Location, "\"proxy_pass\" cannot have a path in a location with a regular expression or a name, because it is not clear what the path would replace"));
         }
 
         TlsClient? tls = null;
-        if (target is null || target.IsSecure)
+        if (target?.IsSecure ?? MayBeSecure)
         {
             try
             {
@@ -191,9 +233,9 @@ internal sealed class ProxyConfig : IConfigSettings
             }
         }
 
-        if (_requestBuffering!.Value)
+        if (_requestBuffering!.Value || app is not null)
         {
-            upstreams.UseFolder(_bodyFolder!);
+            upstreams.UseFolder(folder);
         }
 
         Built = new ProxySettings
@@ -212,14 +254,17 @@ internal sealed class ProxyConfig : IConfigSettings
             Body = _body,
             PassHeaders = _passHeaders!.Value,
             PassBody = _passBody!.Value,
-            AllowUnderscores = _allowUnderscores!.Value,
+            App = app,
+            AllowUnderscores = shared._allowUnderscores!.Value,
             HiddenHeaders = [.. _hidden],
             PassedHeaders = [.. _passed],
             Accel = (AccelHeaders.Redirect | AccelHeaders.Buffering) & ~_ignored!.Value,
             SavesHeaders = HttpVariables.Of(scope).UsesFamily(ProxyVariables.HeaderFamily),
             InterceptErrors = _intercept!.Value,
-            Redirects = [.. _redirects.Select(r => r ?? DefaultRedirect(target, core)).OfType<RedirectRule>()],
-            BodyFolder = _requestBuffering!.Value ? _bodyFolder : null,
+            Redirects = [.. _redirects.Select(r => r ?? (app is null ? DefaultRedirect(target, core) : null)).OfType<RedirectRule>()],
+            BodyFolder = _requestBuffering!.Value ? folder : null,
+            UnknownLengthFolder = app is null ? null : folder,
+            IgnoresClientAbort = _ignoreAbort!.Value,
             ReadAheadBuffers = _buffering!.Value ? _buffers!.Value : 1,
             MaxHeadBytes = _headBytes!.Value,
             ConnectTimeoutMs = (long)_connectTimeout!.Value.TotalMilliseconds,
@@ -259,25 +304,46 @@ internal sealed class ProxyConfig : IConfigSettings
             : new RedirectRule(null, [], ValueTemplate.Literal(from + "/"), ValueTemplate.Literal("/"));
     }
 
-    private static ProxyConfig Of(DirectiveContext c) => c.Scope.Get<ProxyConfig>();
-
-    private static void SetPass(DirectiveContext c)
+    /// <summary>The settings that a directive belongs to. The start of its name says which protocol it is about.</summary>
+    protected static ProxyConfig Of(DirectiveContext c) => c.Directive.Name[..Math.Max(c.Directive.Name.IndexOf('_', StringComparison.Ordinal), 0)] switch
     {
-        ProxyConfig settings = Of(c);
+        "fastcgi" => c.Scope.Get<FastCgiConfig>(),
+        "uwsgi" => c.Scope.Get<UwsgiConfig>(),
+        "scgi" => c.Scope.Get<ScgiConfig>(),
+        "memcached" => c.Scope.Get<MemcachedConfig>(),
+        _ => c.Scope.Get<ProxyConfig>(),
+    };
+
+    /// <summary>What the protocol needs beyond this class, or null for HTTP.</summary>
+    protected virtual AppSettings? BuildApp() => null;
+
+    /// <summary>Whether an address with variables can ask for TLS.</summary>
+    protected virtual bool MayBeSecure => true;
+
+    /// <summary>Reads an address without variables. Returns null if it is not valid.</summary>
+    protected virtual ProxyTarget? ParseTarget(string text) => ProxyTarget.Parse(text);
+
+    /// <summary>Checks the servers of a protocol other than HTTP.</summary>
+    protected virtual void CheckServers(ProxyTarget target, UpstreamSet upstreams, List<ConfigProblem> errors)
+    {
+    }
+
+    protected virtual void SetPass(DirectiveContext c)
+    {
         string text = c.Arg(0);
-        settings._pass = c.Directive;
-        settings._target = text;
+        _pass = c.Directive;
+        _target = text;
         if (text.Contains('$', StringComparison.Ordinal))
         {
-            settings._dynamicTarget = ValueTemplate.Compile(c, 0);
+            _dynamicTarget = ValueTemplate.Compile(c, 0);
             WarnIfClientChooses(c, text);
             return;
         }
 
-        ProxyTarget? target = ProxyTarget.Parse(text);
+        ProxyTarget? target = ParseTarget(text);
         if (target is null)
         {
-            c.Error(0, $"\"{text}\" is not an address such as \"http://host:port\"");
+            c.Error(0, $"\"{text}\" is not an address such as \"{AddressExample}\"");
         }
         else if (target.Uri.StartsWith('?'))
         {
@@ -294,7 +360,7 @@ internal sealed class ProxyConfig : IConfigSettings
             || name.StartsWith("http_", StringComparison.Ordinal) || name.StartsWith("arg_", StringComparison.Ordinal)
             || name.StartsWith("cookie_", StringComparison.Ordinal) || (name.Length == 1 && char.IsAsciiDigit(name[0])))
         {
-            c.Warn($"\"proxy_pass {text}\" lets clients choose which server the request goes to, also inside your network; use a \"map\" with the names you allow");
+            c.Warn($"\"{c.Directive.Name} {text}\" lets clients choose which server the request goes to, also inside your network; use a \"map\" with the names you allow");
         }
     }
 
@@ -449,7 +515,7 @@ internal sealed class ProxyConfig : IConfigSettings
         long size = c.Size(0, 1024, 16 * 1024 * 1024);
         if (size > Max)
         {
-            c.Warn($"\"proxy_buffer_size\" is limited to {Max / 1024}k");
+            c.Warn($"\"{c.Directive.Name}\" is limited to {Max / 1024}k");
         }
 
         Of(c)._headBytes = (int)Math.Min(size, Max);
@@ -500,7 +566,7 @@ internal sealed class ProxyConfig : IConfigSettings
         bool verify = c.Flag(0);
         if (!verify)
         {
-            c.Warn("with \"proxy_ssl_verify off\" anyone between the servers can read and change the traffic; name your own authority with \"proxy_ssl_trusted_certificate\" instead");
+            c.Warn($"with \"{c.Directive.Name} off\" anyone between the servers can read and change the traffic; name your own authority with \"{c.Directive.Name.Replace("verify", "trusted_certificate", StringComparison.Ordinal)}\" instead");
         }
 
         Of(c)._verify = verify;
@@ -510,7 +576,7 @@ internal sealed class ProxyConfig : IConfigSettings
     {
         if (!c.Flag(0))
         {
-            c.Error("\"proxy_ssl_server_name\" is always on, because the certificate is checked for that name");
+            c.Error($"\"{c.Directive.Name}\" is always on, because the certificate is checked for that name");
         }
     }
 }

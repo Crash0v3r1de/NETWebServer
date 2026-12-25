@@ -7,6 +7,9 @@ A small coverage-guided fuzzer. SharpFuzz adds coverage counters to a copy of th
 | `http1-head` | Same answer as the oracle in `Http1Oracle.cs`, whole and in random pieces |
 | `http1-chunked` | The same, for chunked bodies |
 | `http1-response` | Same result whole and in random pieces, only valid headers, never two lengths |
+| `cgi-response` | The same for the form that applications send, which never allows another request on the connection |
+| `fastcgi` | The same data whole and in random pieces, and every call makes progress |
+| `memcached` | Keys are always safe to send, and an answer counts only for the key that was asked for |
 | `dns` | Any answer is read without a failure, and gives only valid addresses and names |
 | `preface` | The PROXY protocol: a start never gives another result than the whole |
 | `config` | Parses or refuses with a position, writes back the same bytes, and finishes quickly |
