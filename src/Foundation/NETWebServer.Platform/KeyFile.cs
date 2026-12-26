@@ -4,58 +4,41 @@ using System.Security.Principal;
 
 namespace NETWebServer.Platform;
 
-/// <summary>Who can read a file that must stay secret.</summary>
-public enum KeyExposure
-{
-    None,
-
-    /// <summary>Every signed-in user of a Windows computer can read it, which is the default for new files in many places.</summary>
-    LocalUsers,
-
-    /// <summary>Everybody can read it.</summary>
-    Everyone,
-}
-
 /// <summary>Checks the permissions of private keys.</summary>
 public static class KeyFile
 {
+    /// <summary>Whether every account of the computer can read a file that must stay secret.</summary>
     /// <exception cref="IOException">The file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The permissions cannot be read.</exception>
-    public static KeyExposure ExposureOf(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return ExposureOnWindows(path);
-        }
-
-        return (File.GetUnixFileMode(path) & (UnixFileMode.OtherRead | UnixFileMode.OtherWrite)) != 0 ? KeyExposure.Everyone : KeyExposure.None;
-    }
+    public static bool IsReadableByAll(string path) => OperatingSystem.IsWindows()
+        ? IsReadableByAllOnWindows(path)
+        : (File.GetUnixFileMode(path) & (UnixFileMode.OtherRead | UnixFileMode.OtherWrite)) != 0;
 
     [SupportedOSPlatform("windows")]
-    private static KeyExposure ExposureOnWindows(string path)
+    private static bool IsReadableByAllOnWindows(string path)
     {
-        var worst = KeyExposure.None;
+        // Programs may also write the general rights GENERIC_READ and GENERIC_ALL into a rule.
+        const int Read = (int)FileSystemRights.ReadData | unchecked((int)0x80000000) | 0x10000000;
+
+        // Groups that every account belongs to, or every one that signs in or comes over the network.
+        WellKnownSidType[] everybody =
+        [
+            WellKnownSidType.WorldSid, WellKnownSidType.AnonymousSid, WellKnownSidType.AuthenticatedUserSid,
+            WellKnownSidType.BuiltinUsersSid, WellKnownSidType.BuiltinGuestsSid,
+            WellKnownSidType.InteractiveSid, WellKnownSidType.NetworkSid, WellKnownSidType.LocalSid,
+            WellKnownSidType.AccountDomainUsersSid, WellKnownSidType.AccountDomainGuestsSid,
+        ];
         AuthorizationRuleCollection rules = new FileInfo(path).GetAccessControl(AccessControlSections.Access)
             .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
         foreach (FileSystemAccessRule rule in rules)
         {
-            if (rule.AccessControlType != AccessControlType.Allow || (rule.FileSystemRights & FileSystemRights.ReadData) == 0)
+            if (rule.AccessControlType == AccessControlType.Allow && ((int)rule.FileSystemRights & Read) != 0
+                && Array.Exists(everybody, ((SecurityIdentifier)rule.IdentityReference).IsWellKnown))
             {
-                continue;
-            }
-
-            var who = (SecurityIdentifier)rule.IdentityReference;
-            if (who.IsWellKnown(WellKnownSidType.WorldSid) || who.IsWellKnown(WellKnownSidType.AnonymousSid) || who.IsWellKnown(WellKnownSidType.BuiltinGuestsSid))
-            {
-                return KeyExposure.Everyone;
-            }
-
-            if (who.IsWellKnown(WellKnownSidType.BuiltinUsersSid) || who.IsWellKnown(WellKnownSidType.AuthenticatedUserSid))
-            {
-                worst = KeyExposure.LocalUsers;
+                return true;
             }
         }
 
-        return worst;
+        return false;
     }
 }

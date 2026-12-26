@@ -11,6 +11,9 @@ internal sealed class TransportStream(Transport transport) : Stream
 {
     public SocketError Error { get; private set; } = SocketError.Success;
 
+    /// <summary>Held by the reader. It is let go while the reader waits for the network. Null during the handshake.</summary>
+    public SemaphoreSlim? Decrypting { get; set; }
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;
@@ -29,7 +32,21 @@ internal sealed class TransportStream(Transport transport) : Stream
             return 0;
         }
 
-        IoResult result = await (buffer.IsEmpty ? transport.WaitForDataAsync() : transport.ReceiveAsync(buffer)).ConfigureAwait(false);
+        SemaphoreSlim? decrypting = Decrypting;
+        decrypting?.Release();
+        IoResult result;
+        try
+        {
+            result = await (buffer.IsEmpty ? transport.WaitForDataAsync() : transport.ReceiveAsync(buffer)).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (decrypting is not null)
+            {
+                await decrypting.WaitAsync().ConfigureAwait(false);
+            }
+        }
+
         if (!result.Ok)
         {
             Error = result.Error;

@@ -141,14 +141,9 @@ public sealed class TlsSettings : IConfigSettings
         ArgumentNullException.ThrowIfNull(context);
         try
         {
-            switch (KeyFile.ExposureOf(path))
+            if (KeyFile.IsReadableByAll(path))
             {
-                case KeyExposure.Everyone:
-                    context.Error(0, $"every account can read the {kind} \"{path}\"; let only the server and administrators read it");
-                    break;
-                case KeyExposure.LocalUsers:
-                    context.Warn($"all users of this computer can read the {kind} \"{path}\"; let only the server and administrators read it");
-                    break;
+                context.Error(0, $"every account on this computer can read the {kind} \"{path}\"; let only the server and administrators read it");
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

@@ -2,6 +2,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using NETWebServer.Core;
 
 namespace NETWebServer.Net.Tls;
@@ -19,6 +20,13 @@ public abstract class SecureTransport : Transport
     private const int MaxRecordBytes = 16 * 1024;
 
     private readonly TransportStream _stream;
+
+    /// <summary>
+    /// Held while SslStream may be decrypting, but not while it waits for the network. SslStream locks
+    /// reading and writing against each other, but not the end of sending, and OpenSSL breaks its
+    /// memory when that happens on another thread at the same time.
+    /// </summary>
+    private readonly SemaphoreSlim _decrypting = new(1, 1);
     private MemoryBudget? _charged;
 
     private protected SecureTransport(Transport inner, Func<Stream, SslStream> create)
@@ -47,6 +55,8 @@ public abstract class SecureTransport : Transport
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public override async ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer)
     {
+        await _decrypting.WaitAsync().ConfigureAwait(false);
+        _stream.Decrypting = _decrypting;
         try
         {
             int count = await Ssl.ReadAsync(buffer).ConfigureAwait(false);
@@ -55,6 +65,10 @@ public abstract class SecureTransport : Transport
         catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException or InvalidOperationException)
         {
             return new IoResult(0, Failure);
+        }
+        finally
+        {
+            _decrypting.Release();
         }
     }
 
@@ -85,11 +99,23 @@ public abstract class SecureTransport : Transport
             try
             {
                 // Tells the client that the response was not cut off by somebody in between.
-                await Ssl.ShutdownAsync().ConfigureAwait(false);
+                Task sending;
+                await _decrypting.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    // OpenSSL is done when this returns. Only the network may still take time.
+                    sending = Ssl.ShutdownAsync();
+                }
+                finally
+                {
+                    _decrypting.Release();
+                }
+
+                await sending.ConfigureAwait(false);
             }
-            catch (Exception e) when (e is IOException or AuthenticationException or ObjectDisposedException or InvalidOperationException)
+            catch (Exception e) when (e is IOException or AuthenticationException or CryptographicException or ObjectDisposedException or InvalidOperationException)
             {
-                // The client is already gone.
+                // The client is already gone, or broke the rules of TLS.
             }
         }
 

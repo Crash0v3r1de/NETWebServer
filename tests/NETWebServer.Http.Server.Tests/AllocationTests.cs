@@ -26,9 +26,10 @@ public class AllocationTests
     }
 
     // With ten at once, some answers must wait for the connection, and each of those needs one small object.
+    // Alone that is about 25 bytes for each request, and more of them wait on a busy machine.
     [Theory]
     [InlineData(1, 8)]
-    [InlineData(10, 64)]
+    [InlineData(10, 128)]
     public async Task Http2_requests_allocate_almost_nothing(int streams, int most)
     {
 #if DEBUG

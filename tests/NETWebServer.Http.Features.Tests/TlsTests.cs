@@ -1,12 +1,16 @@
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using NETWebServer.Core;
 using NETWebServer.Http.Server.Tests;
 using NETWebServer.Http.StaticFiles;
+using NETWebServer.Net;
 using NETWebServer.Net.Tls;
 using NETWebServer.Platform;
 
@@ -105,6 +109,66 @@ public sealed class TlsTests : IDisposable
         using SslStream stream = await Connect(server, "one.example");
         Assert.Equal(content, Encoding.Latin1.GetBytes(Body(await Get(stream, "one.example", "/big"))));
         await TestServer.Eventually(() => server.AccessLog.Contains("|200|3000000|", StringComparison.Ordinal), server.AccessLog);
+    }
+
+    /// <summary>Without protection this breaks the memory of OpenSSL and ends the process, for example when a WebSocket closes.</summary>
+    [Fact]
+    public async Task Sending_can_end_while_data_arrives()
+    {
+        Certificate("one.example");
+        using TlsServer settings = TlsServer.Create(new TlsServerSettings { CertificateFile = _files.Root + "/one.example.pem", KeyFile = _files.Root + "/one.example.key" });
+        var endpoint = new TlsEndpoint(_ => settings, new HandshakeGate(64), new MemoryBudget(1L << 30));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        for (int round = 0; round < 40; round++)
+        {
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => OneAsync())).WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        async Task OneAsync()
+        {
+            using var client = new TcpClient { NoDelay = true };
+            Task connecting = client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
+            using var transport = new TlsTransport(new SocketTransport(await listener.AcceptSocketAsync()), endpoint);
+            transport.AllowBothDirections();
+            await connecting;
+            using var stream = new SslStream(client.GetStream(), false, (_, _, _, _) => true);
+            Task<OpenResult> opening = transport.OpenAsync().AsTask();
+            await stream.AuthenticateAsClientAsync("one.example");
+            Assert.True((await opening).Ok);
+
+            long received = 0;
+            Task reading = Task.Run(async () =>
+            {
+                byte[] buffer = new byte[16 * 1024];
+                while (await transport.ReceiveAsync(buffer) is { Ok: true, Bytes: > 0 } result)
+                {
+                    Interlocked.Add(ref received, result.Bytes);
+                }
+            });
+            Task writing = Task.Run(async () =>
+            {
+                byte[] data = new byte[1000];
+                for (int i = 0; i < 1000; i++)
+                {
+                    await stream.WriteAsync(data);
+                }
+            });
+            while (Volatile.Read(ref received) == 0)
+            {
+                await Task.Yield();
+            }
+
+            await transport.ShutdownSendAsync();
+            Assert.Equal(0, await stream.ReadAsync(new byte[1]));
+            await writing;
+
+            // SslStream itself needs this order: only when nobody reads any more.
+            await stream.ShutdownAsync();
+            client.Client.Shutdown(SocketShutdown.Send);
+            await reading;
+            Assert.Equal(1_000_000, received);
+        }
     }
 
     [Fact]
@@ -390,18 +454,42 @@ public sealed class TlsTests : IDisposable
         }
     }
 
-    [Fact]
-    public void A_key_that_everybody_can_read_is_refused()
+    [Theory]
+    [InlineData("key")]
+    [InlineData("password file")]
+    public void Secrets_that_every_account_can_read_are_refused(string kind)
     {
-        if (OperatingSystem.IsWindows())
+        string directives = Certificate("open.example");
+        _files.WriteSecret("passwords", "secret");
+        directives += $" ssl_password_file {_files.Root}/passwords;";
+        string path = kind == "key" ? $"{_files.Root}/open.example.key" : $"{_files.Root}/passwords";
+        if (!OperatingSystem.IsWindows())
         {
-            Assert.Skip("Changes Linux file permissions.");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.OtherRead);
+            AssertIsRefused();
             return;
         }
 
-        string directives = Certificate("open.example");
-        File.SetUnixFileMode($"{_files.Root}/open.example.key", UnixFileMode.UserRead | UnixFileMode.OtherRead);
-        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Start(certificate: directives));
+        var file = new FileInfo(path);
+        FileSecurity before = file.GetAccessControl();
+        foreach (string group in (string[])["S-1-1-0", "S-1-5-32-545", "S-1-5-11", "S-1-5-4"])
+        {
+            FileSecurity open = file.GetAccessControl();
+            var rule = new FileSystemAccessRule(new SecurityIdentifier(group), FileSystemRights.Read, AccessControlType.Allow);
+            open.AddAccessRule(rule);
+            file.SetAccessControl(open);
+            AssertIsRefused();
+            open.RemoveAccessRule(rule);
+            file.SetAccessControl(open);
+        }
+
+        Assert.False(KeyFile.IsReadableByAll(path), before.GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+
+        void AssertIsRefused()
+        {
+            Exception e = Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => Start(certificate: directives));
+            Assert.Contains("every account on this computer can read", e.Message, StringComparison.Ordinal);
+        }
     }
 
     [Theory]

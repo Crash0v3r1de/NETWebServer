@@ -19,15 +19,31 @@ public sealed class Http3ProgramTests : IDisposable
         using X509Certificate2 certificate = Certificates.Issue(authority, "localhost");
         _tls = _files.Write("site", certificate);
 
-        // A number that is free for both.
-        using var tcp = new Socket(SocketType.Stream, ProtocolType.Tcp);
-        tcp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        _port = ((IPEndPoint)tcp.LocalEndPoint!).Port;
-        using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        udp.Bind(new IPEndPoint(IPAddress.Loopback, _port));
+        _port = FreePort();
     }
 
     public void Dispose() => _files.Dispose();
+
+    /// <summary>A number that is free for both TCP and UDP. Windows reserves some for only one of them.</summary>
+    private static int FreePort()
+    {
+        while (true)
+        {
+            // UDP gives any number, so that the next attempt gets another one.
+            using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)udp.LocalEndPoint!).Port;
+            using var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                tcp.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                return port;
+            }
+            catch (SocketException e) when (e.SocketErrorCode is SocketError.AccessDenied or SocketError.AddressAlreadyInUse)
+            {
+            }
+        }
+    }
 
     private static HttpClient Browser() => new(new SocketsHttpHandler { UseProxy = false, SslOptions = { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
     {

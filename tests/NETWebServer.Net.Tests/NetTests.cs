@@ -85,7 +85,15 @@ public sealed class NetTests : IListenerEvents, IDisposable
     private static Socket Connect(Listener listener)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 5000 };
-        socket.Connect(listener.Address);
+        try
+        {
+            socket.Connect(listener.Address);
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // The server refused so fast that the system tells it already here. IsClosed is true then.
+        }
+
         return socket;
     }
 

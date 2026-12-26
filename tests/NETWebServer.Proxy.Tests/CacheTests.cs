@@ -288,23 +288,33 @@ public sealed class CacheTests : ProxyTest
         await using var backend = new Backend(async c =>
         {
             await gate.WaitAsync();
-            await c.Reply($"body {++count}", headers);
+
+            // The second answer stays fresh, however slow the machine is.
+            await c.Reply($"body {++count}", count == 1 ? headers : headers.Replace("max-age=1", "max-age=60", StringComparison.Ordinal));
         });
         await using TestServer server = StartCached(backend, settings);
-        await AskAsync(server);
-        await Task.Delay(1100);
+        try
+        {
+            await AskAsync(server);
+            await Task.Delay(1100);
 
-        using Client client = await server.ConnectAsync();
-        await client.SendAsync("GET /a HTTP/1.1\r\nHost: shop.example\r\n\r\n");
-        string stale = await client.ReadUntilAsync("body 1");
-        Assert.Equal("STALE", Cache(stale));
+            using Client client = await server.ConnectAsync();
+            await client.SendAsync("GET /a HTTP/1.1\r\nHost: shop.example\r\n\r\n");
+            string stale = await client.ReadUntilAsync("body 1");
+            Assert.Equal("STALE", Cache(stale));
 
-        // The server has not answered yet.
-        Assert.Equal("200 UPDATING body 1", await AskAsync(server));
-        gate.Release();
-        await TestServer.Eventually(() => count == 2, "not refreshed");
-        await client.SendAsync("GET /a HTTP/1.1\r\nHost: shop.example\r\n\r\n");
-        Assert.Equal("HIT", Cache(await client.ReadUntilAsync("body 2")));
+            // The server has not answered yet.
+            Assert.Equal("200 UPDATING body 1", await AskAsync(server));
+            gate.Release();
+            await TestServer.Eventually(() => count == 2, "not refreshed");
+            await client.SendAsync("GET /a HTTP/1.1\r\nHost: shop.example\r\n\r\n");
+            Assert.Equal("HIT", Cache(await client.ReadUntilAsync("body 2")));
+        }
+        finally
+        {
+            // Otherwise a failure would be hidden by the backend, which waits for its last answer.
+            gate.Release(100);
+        }
     }
 
     [Fact]

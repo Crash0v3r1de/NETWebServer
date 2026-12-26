@@ -118,6 +118,30 @@ During the flood of handshakes a visitor waited 12 ms, 1 % of the time more than
 
 **1 KB files take five times the processor time of Linux.** Antivirus software was active on this machine and checks each file that is opened, for both servers. How much of the time that explains has not been measured.
 
+## Windows Server 2022
+
+With TLS 1.3 and HTTP/3, on a virtual machine with 4 processors, so do not compare it with the tables above. nginx 1.31.11 for Windows, which has a single worker. Antivirus software was active.
+
+| Case | NETWebServer | nginx |
+|---|---:|---:|
+| New connections/s, TLS 1.3 | 1,011 | 211 |
+| Resumed connections/s, TLS 1.3 | 1,324 | 406 |
+| New connections/s, TLS 1.2 | 1,025 | 245 |
+| New connections/s, QUIC | 1,891 | |
+| 1 KB, HTTP/1.1, requests/s | 5,571 | 2,677 |
+| 1 KB, HTTP/2, requests/s | 6,071 | |
+| 1 KB, HTTP/3, requests/s | 5,414 | |
+| 50 MB, HTTP/1.1, MB/s | 777 | 47 |
+| 50 MB, HTTP/2, MB/s | 718 | |
+| 50 MB, HTTP/3, MB/s | 548 | |
+| Memory for each waiting connection, TLS 1.3 | 10 KB | |
+| Memory for each waiting connection, HTTP/3 | 41 KB | |
+| A visitor during a flood of handshakes, median and p99 | 15 and 28 ms | 70 and 84 ms |
+
+Windows does part of each handshake in a process of its own (`lsass`). Its processor time is not in the figures for Windows in this document. Over all cases of HTTP/1.1 here it used about 130 s, and NETWebServer itself 270 s.
+
+**Browsers:** Chrome and Firefox on nine machines, against the server as a Windows service: 126 of 126 runs were clean (HTTP/3, HTTP/2 and HTTP/1.1).
+
 ## Limits found
 
 - **Do not confine a server with HTTP/3 to some of the machine's processors** (`AllowedCPUs`, `taskset`, `docker --cpuset-cpus`). MsQuic prepares itself for all of them, and with 64 new connections at a time more than 1 % of them then took a second longer. A limit on processor time (`CPUQuota`, `docker --cpus`) has no such effect: p99 was 43 ms.
@@ -136,6 +160,6 @@ None of the direct versions was built. The savings for OpenSSL are estimates fro
 
 ## Not tested
 
-- An HTTP/3 server on Windows. It needs Windows 11 or Server 2022, and none of the test machines has that.
+- An HTTP/3 server on Windows 11 with other machines as clients. On Server 2022 it is tested, see above.
 - Browsers with a window, mobile browsers, and Safari.
 - Real networks with loss and delay.

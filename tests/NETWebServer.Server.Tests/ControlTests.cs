@@ -88,7 +88,14 @@ public class ControlTests
         while (!(seen.Exists(s => s.StartsWith("<134>", StringComparison.Ordinal)) && seen.Exists(s => s.StartsWith("<190>", StringComparison.Ordinal))
             && seen.Exists(s => s.Contains("E1005", StringComparison.Ordinal))))
         {
-            seen.Add(Encoding.UTF8.GetString((await syslog.ReceiveAsync(limit.Token)).Buffer));
+            try
+            {
+                seen.Add(Encoding.UTF8.GetString((await syslog.ReceiveAsync(limit.Token)).Buffer));
+            }
+            catch (OperationCanceledException)
+            {
+                Assert.Fail($"something is missing in: {string.Join(" / ", seen)}");
+            }
         }
 
         Assert.Contains(seen, s => s.StartsWith("<189>", StringComparison.Ordinal) && s.Contains(" web: ", StringComparison.Ordinal) && s.Contains("[notice]", StringComparison.Ordinal));
