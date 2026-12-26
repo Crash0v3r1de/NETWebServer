@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using NETWebServer.Core;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
@@ -241,6 +242,10 @@ internal sealed class Http1Exchange(int maxHeaders) : HttpExchange
     public override ValueTask EndAsync() => _connection!.EndAsync(this);
 
     protected override ValueTask SendAsync(ReadOnlyMemory<byte> data) => _connection!.WriteAsync(this, data);
+
+    protected override bool ConnectionSendsFiles => _connection!.SendsFiles;
+
+    public override ValueTask<int> SendFileAsync(SafeFileHandle file, long position, int count) => _connection!.SendFileAsync(this, file, position, count);
 
     /// <summary>Sends the prepared body and the end of an encoded response.</summary>
     public ValueTask FinishBodyAsync(ReadOnlyMemory<byte> data) => FinishEncodingAsync(data);

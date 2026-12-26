@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using Microsoft.Win32.SafeHandles;
 
 namespace NETWebServer.Net;
 
@@ -33,6 +34,16 @@ public abstract class Transport : IDisposable
 
     /// <summary>May send less than everything; the caller continues with the rest.</summary>
     public abstract ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data);
+
+    /// <summary>Whether <see cref="SendFile"/> works.</summary>
+    public virtual bool SendsFiles => false;
+
+    /// <summary>
+    /// Sends some bytes and then part of a file without copying it, as far as that is possible
+    /// without waiting. The result counts both. Zero is no error: <see cref="SendAsync"/> then waits.
+    /// Call it only after something was received.
+    /// </summary>
+    public virtual IoResult SendFile(ReadOnlySpan<byte> before, SafeFileHandle file, long position, int count) => new(0, SocketError.Success);
 
     /// <summary>From now on one receive and one send may be in progress together. Call it between operations.</summary>
     public abstract void AllowBothDirections();

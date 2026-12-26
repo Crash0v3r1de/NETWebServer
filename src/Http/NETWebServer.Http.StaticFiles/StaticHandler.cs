@@ -8,6 +8,9 @@ namespace NETWebServer.Http.StaticFiles;
 /// <summary>Answers with a file, a directory's index, or a listing.</summary>
 internal sealed class StaticHandler : IPhaseHandler, IContentTypes
 {
+    // Large enough to be cheap, small enough that a quick client does not hold a thread for long.
+    private const int MaxDirectBytes = 1024 * 1024;
+
     private static readonly byte[] DefaultIndex = "index.html"u8.ToArray();
 
     private readonly StaticSettings _settings;
@@ -209,7 +212,14 @@ internal sealed class StaticHandler : IPhaseHandler, IContentTypes
 
         if (_settings.AutoIndex == true)
         {
-            DirectoryListing.Set(exchange, directory.RealPath, _settings);
+            if (directory.RealPath is { } real)
+            {
+                DirectoryListing.Set(exchange, real, _settings);
+            }
+            else
+            {
+                Fail(exchange, OpenError.NotFound);
+            }
         }
         else
         {
@@ -262,22 +272,40 @@ internal sealed class StaticHandler : IPhaseHandler, IContentTypes
             return;
         }
 
-        if (!exchange.Services.Buffers.TryRent(remaining <= BufferPool.SmallBytes ? BufferSize.Small : BufferSize.Large, out BufferLease lease))
-        {
-            throw new HttpFailure(503, "the memory budget is used up");
-        }
-
+        // The system can send a file without copying it. A small one is still faster together with the head.
+        bool direct = exchange.CanSendFiles && remaining > BufferPool.SmallBytes;
+        BufferLease lease = default;
         try
         {
             while (remaining > 0)
             {
+                if (direct)
+                {
+                    int sent = await exchange.SendFileAsync(file.Handle!, position, (int)Math.Min(remaining, MaxDirectBytes)).ConfigureAwait(false);
+                    position += sent;
+                    remaining -= sent;
+                    if (sent == MaxDirectBytes || remaining == 0)
+                    {
+                        continue;
+                    }
+
+                    // The client is slower than the file. Sending the next piece in the usual way also waits for it.
+                }
+
+                if (lease.IsEmpty && !exchange.Services.Buffers.TryRent(
+                    direct || remaining <= BufferPool.SmallBytes ? BufferSize.Small : BufferSize.Large, out lease))
+                {
+                    throw new HttpFailure(503, "the memory budget is used up");
+                }
+
                 Memory<byte> part = lease.Memory[..(int)Math.Min(lease.Length, remaining)];
 
                 // Linux has no asynchronous reads from the page cache. .NET would only move the same
-                // blocking call to another thread.
-                int count = OperatingSystem.IsWindows()
+                // blocking call to another thread. On Windows they cost more than the reading itself, so
+                // only large files use them.
+                int count = OperatingSystem.IsWindows() && file.Facts.Length > MaxDirectBytes
                     ? await RandomAccess.ReadAsync(file.Handle!, part, position).ConfigureAwait(false)
-                    : RandomAccess.Read(file.Handle!, part.Span, position);
+                    : ContentFile.Read(file.Handle!, part.Span, position);
                 if (count == 0)
                 {
                     throw new HttpFailure(500, "a file became shorter while it was sent");
@@ -294,7 +322,10 @@ internal sealed class StaticHandler : IPhaseHandler, IContentTypes
         }
         finally
         {
-            lease.Return();
+            if (!lease.IsEmpty)
+            {
+                lease.Return();
+            }
         }
     }
 }

@@ -1,6 +1,8 @@
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks.Sources;
+using Microsoft.Win32.SafeHandles;
+using NETWebServer.Platform;
 
 namespace NETWebServer.Net;
 
@@ -38,6 +40,21 @@ public sealed class SocketTransport : Transport
     public override ValueTask<IoResult> ReceiveAsync(Memory<byte> buffer) => _operation.ReceiveAsync(_socket, buffer);
 
     public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => (_sending ?? _operation).SendAsync(_socket, data);
+
+    public override bool SendsFiles => OperatingSystem.IsLinux();
+
+    public override IoResult SendFile(ReadOnlySpan<byte> before, SafeFileHandle file, long position, int count)
+    {
+        try
+        {
+            int sent = FileSender.Send(_socket.SafeHandle, before, file, position, count);
+            return new IoResult(Math.Max(sent, 0), sent < 0 ? SocketError.ConnectionReset : SocketError.Success);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new IoResult(0, SocketError.OperationAborted);
+        }
+    }
 
     public override void AllowBothDirections() => _sending ??= new Operation();
 

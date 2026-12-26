@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 using NETWebServer.Core;
 using NETWebServer.Net;
 using NETWebServer.Net.Tls;
@@ -756,6 +757,20 @@ public abstract class HttpExchange
         PrepareHead();
         return Encoder is null || !ResponseHasBody ? SendAsync(data) : EncodeAsync(data, last: false);
     }
+
+    /// <summary>Whether <see cref="SendFileAsync"/> can do something for this response. Ask after <see cref="PrepareHead"/>.</summary>
+    public bool CanSendFiles => Encoder is null && ResponseHasBody && ContentLength is not null && ConnectionSendsFiles;
+
+    /// <summary>
+    /// Sends part of the body straight from a file, and the head before the first part. It never
+    /// waits for the client: the result says how many bytes of the file were taken. After fewer than
+    /// were asked for, send the next piece with <see cref="WriteAsync"/>, which waits.
+    /// </summary>
+    /// <exception cref="HttpFailure">The client is gone.</exception>
+    public virtual ValueTask<int> SendFileAsync(SafeFileHandle file, long position, int count) => new(0);
+
+    /// <summary>Whether the connection can send files without copying them.</summary>
+    protected virtual bool ConnectionSendsFiles => false;
 
     /// <summary>
     /// Sends the rest of the response now. The handler can then do more work that the client does

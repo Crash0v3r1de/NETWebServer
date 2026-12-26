@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Text;
+using System.Text.Unicode;
 using Microsoft.Win32.SafeHandles;
 using NETWebServer.Platform;
 
@@ -26,11 +28,10 @@ internal sealed class ServedFile : IDisposable
         Error = error;
     }
 
-    public ServedFile(SafeFileHandle handle, FileFacts facts, string realPath, Action<ServedFile>? release = null)
+    public ServedFile(SafeFileHandle handle, FileFacts facts, Action<ServedFile>? release = null)
     {
         Handle = handle;
         Facts = facts;
-        RealPath = realPath;
         _release = release;
         ETag = Encoding.ASCII.GetBytes($"\"{facts.ModifiedTicks:x}-{facts.Length:x}\"");
     }
@@ -41,7 +42,8 @@ internal sealed class ServedFile : IDisposable
 
     public FileFacts Facts { get; }
 
-    public string RealPath { get; } = "";
+    /// <summary>The path without links. Null if the file has none any more.</summary>
+    public string? RealPath => Handle is null ? null : ContentFile.RealPath(Handle);
 
     public byte[] ETag { get; } = [];
 
@@ -74,6 +76,10 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
     // never be in a name.
     private static readonly System.Buffers.SearchValues<char> NotOnWindows = System.Buffers.SearchValues.Create("\\:*?\"<>|");
 
+    // Where the root was a moment ago, so that it need not be opened for every file.
+    private const long RootValidMs = 1000;
+    private Root? _root;
+
     /// <summary>A character that is the same for locators with the same rules.</summary>
     public char Rules { get; } = (char)('0' + ((int)links * 2) + (dotFiles ? 1 : 0));
 
@@ -86,16 +92,23 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
     /// <param name="path">The rest, starting with a slash.</param>
     public string? NameOf(string root, ReadOnlySpan<byte> path)
     {
-        if (path.Length > MaxPathBytes || path.Contains((byte)0) || !System.Text.Unicode.Utf8.IsValid(path))
+        if (path.Length > MaxPathBytes || path.Contains((byte)0))
         {
             return null;
         }
 
-        string text = Encoding.UTF8.GetString(path);
-        bool windows = OperatingSystem.IsWindows();
-        foreach (Range part in text.AsSpan().Split('/'))
+        // There are never more characters than bytes.
+        Span<char> text = path.Length <= 256 ? stackalloc char[256] : new char[path.Length];
+        if (Utf8.ToUtf16(path, text, out _, out int length, replaceInvalidSequences: false) != OperationStatus.Done)
         {
-            ReadOnlySpan<char> name = text.AsSpan()[part];
+            return null;
+        }
+
+        text = text[..length];
+        bool windows = OperatingSystem.IsWindows();
+        foreach (Range part in ((ReadOnlySpan<char>)text).Split('/'))
+        {
+            ReadOnlySpan<char> name = text[part];
             if (name.IsEmpty)
             {
                 continue;
@@ -118,13 +131,18 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
             return root;
         }
 
-        return ContentFile.Join(root, windows ? text.Replace('/', '\\') : text);
+        if (windows)
+        {
+            text.Replace('/', '\\');
+        }
+
+        return ContentFile.Join(root, text);
     }
 
     /// <summary>Opens a name that <see cref="NameOf"/> has returned, and checks what was opened.</summary>
     public ServedFile Open(string root, string name, Action<ServedFile>? release = null)
     {
-        OpenError error = ContentFile.TryOpen(name, out SafeFileHandle? handle, out FileFacts facts);
+        OpenError error = ContentFile.TryOpen(name, out SafeFileHandle? handle, out FileFacts facts, out bool withoutLinks);
         if (error != OpenError.None)
         {
             return new ServedFile(error);
@@ -133,10 +151,10 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
         bool ok = false;
         try
         {
-            if (ContentFile.RealPath(handle!) is { } real && IsAllowed(root, name, real))
+            if (withoutLinks || IsBelowKnownRoot(root, name, handle!) || (ContentFile.RealPath(handle!) is { } real && IsAllowed(root, name, real)))
             {
                 ok = true;
-                return new ServedFile(handle!, facts, real, release);
+                return new ServedFile(handle!, facts, release);
             }
 
             return new ServedFile(OpenError.NotFound);
@@ -150,6 +168,17 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
         }
     }
 
+    /// <summary>
+    /// The usual case without opening the root: the file is exactly where its name says. If the root
+    /// has moved since, the places differ and everything is checked again.
+    /// </summary>
+    private bool IsBelowKnownRoot(string root, string name, SafeFileHandle handle) =>
+        Volatile.Read(ref _root) is { } known && known.Path == root && Environment.TickCount64 - known.SeenAt < RootValidMs
+        && ContentFile.IsAt(handle, known.Place, RelativeOf(root, name));
+
+    private static ReadOnlySpan<char> RelativeOf(string root, string name) =>
+        name.Length > root.Length ? name.AsSpan(root.Length).TrimStart(Path.DirectorySeparatorChar) : default;
+
     private bool IsAllowed(string root, string name, string real)
     {
         // The root itself may be reached through links: that is the administrator's choice.
@@ -159,9 +188,11 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
         }
 
         string? realRoot;
+        string? place;
         using (handle)
         {
             realRoot = ContentFile.RealPath(handle!);
+            place = ContentFile.PlaceOf(handle!);
         }
 
         if (realRoot is null)
@@ -169,7 +200,12 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
             return false;
         }
 
-        string relative = name.Length > root.Length ? name[root.Length..].TrimStart(Path.DirectorySeparatorChar) : "";
+        if (!string.IsNullOrEmpty(place))
+        {
+            Volatile.Write(ref _root, new Root(root, place, Environment.TickCount64));
+        }
+
+        string relative = RelativeOf(root, name).ToString();
         if (real == (relative.Length == 0 ? realRoot : ContentFile.Join(realRoot, relative)))
         {
             return true;
@@ -183,4 +219,6 @@ internal sealed class FileLocator(LinkPolicy links, bool dotFiles)
             _ => ContentFile.HasExactNames(realRoot, relative),
         };
     }
+
+    private sealed record Root(string Path, string Place, long SeenAt);
 }

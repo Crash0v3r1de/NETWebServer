@@ -259,6 +259,97 @@ public class StaticFilesTests
     }
 
     [Fact]
+    public async Task A_root_that_is_a_link_can_change()
+    {
+        await using TestServer server = Start("root DIR/current;");
+        string link = Path.Combine(server.Folder, "current");
+        string site = Path.Combine(server.Folder, "site");
+        string next = Path.Combine(server.Folder, "next");
+        Directory.CreateDirectory(Path.Combine(next, "dir"));
+        await File.WriteAllTextAsync(Path.Combine(next, "index.html"), "new home");
+
+        // Below the new root, a link back into the old one. It leads outside now.
+        Link(Path.Combine(next, "list"), Path.Combine(site, "list"));
+        Link(link, site);
+        Assert.Equal("home", Body(await Get(server, "/index.html")));
+        Assert.Equal("bb", Body(await Get(server, "/list/b.txt")));
+        Assert.StartsWith("HTTP/1.1 404", await Get(server, "/missing"), StringComparison.Ordinal);
+
+        Directory.Delete(link);
+        Link(link, next);
+        Assert.Equal("new home", Body(await Get(server, "/index.html")));
+        Assert.StartsWith("HTTP/1.1 404", await Get(server, "/dir/index.html"), StringComparison.Ordinal);
+        Assert.StartsWith("HTTP/1.1 404", await Get(server, "/list/b.txt"), StringComparison.Ordinal);
+
+        // The folder of the test cannot be deleted with links in it.
+        Directory.Delete(link);
+        Directory.Delete(Path.Combine(next, "list"));
+    }
+
+    private static void Link(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        // Unlike a symbolic link, a junction needs no special right.
+        using var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { RedirectStandardOutput = true });
+        made!.WaitForExit();
+        Assert.Equal(0, made.ExitCode);
+    }
+
+    [Fact]
+    public async Task Large_files_reach_slow_clients_whole()
+    {
+        await using TestServer server = Start();
+        byte[] content = new byte[9_000_001];
+        new Random(5).NextBytes(content);
+        await File.WriteAllBytesAsync(Path.Combine(server.Folder, "site", "large.bin"), content);
+        using var client = new System.Net.Sockets.TcpClient { ReceiveBufferSize = 8192 };
+        await client.ConnectAsync(server.Listener!.Address);
+        System.Net.Sockets.NetworkStream stream = client.GetStream();
+
+        // On one connection, so a wrong count in one answer would spoil the next.
+        foreach ((int from, int to) in new[] { (0, content.Length), (4097, content.Length - 3), (0, 4096), (100, 4197), (0, content.Length) })
+        {
+            string range = to - from == content.Length ? "" : $"Range: bytes={from}-{to - 1}\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"GET /large.bin HTTP/1.1\r\nHost: h\r\n{range}\r\n"));
+            await Task.Delay(50);
+            var head = new StringBuilder();
+            byte[] one = new byte[1];
+            while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+            {
+                await stream.ReadExactlyAsync(one);
+                head.Append((char)one[0]);
+            }
+
+            Assert.Contains($"\r\nContent-Length: {to - from}\r\n", head.ToString(), StringComparison.Ordinal);
+            byte[] body = new byte[to - from];
+            await stream.ReadExactlyAsync(body);
+            Assert.True(content.AsSpan(from, to - from).SequenceEqual(body));
+        }
+    }
+
+    [Fact]
+    public async Task A_client_that_leaves_during_a_large_file_harms_nobody()
+    {
+        await using TestServer server = Start();
+        await File.WriteAllBytesAsync(Path.Combine(server.Folder, "site", "large.bin"), new byte[20_000_000]);
+        for (int i = 0; i < 20; i++)
+        {
+            using var client = new System.Net.Sockets.TcpClient { LingerState = new System.Net.Sockets.LingerOption(true, 0) };
+            await client.ConnectAsync(server.Listener!.Address);
+            await client.GetStream().WriteAsync("GET /large.bin HTTP/1.1\r\nHost: h\r\n\r\n"u8.ToArray());
+            await client.GetStream().ReadExactlyAsync(new byte[1000 * (i + 1)]);
+        }
+
+        Assert.Equal("home", Body(await Get(server, "/index.html")));
+        Assert.DoesNotContain("[error]", server.ErrorLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Cached_files_are_checked_again_and_closed()
     {
         await using TestServer server = Start(Site + "open_file_cache max=2; open_file_cache_valid 1s; open_file_cache_errors on;");

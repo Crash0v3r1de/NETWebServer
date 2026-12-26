@@ -13,7 +13,8 @@ This is one of the two projects allowed to use P/Invoke and `unsafe`. Each entry
 | Function | System | Reason |
 |---|---|---|
 | `open` | Linux | .NET has no way to open a file with `O_APPEND`, which keeps log entries whole (`AppendFile`) |
-| `open`, `statx`, `readlink` | Linux | Content files (`ContentFile`): open without waiting for pipes, then check the type and real path of what was opened |
+| `openat2`, `open`, `statx`, `readlink` | Linux | Content files (`ContentFile`): open without waiting for pipes and without following links, or else check the type and real path of what was opened |
+| `send`, `sendfile` | Linux | Send files without copying them (`FileSender`). .NET does it only for a `FileStream` of its own |
 | `geteuid` | Linux | Local sockets accept commands only from this account and root (`LocalSocket`) |
 | `CreateFileW`, `GetFileType`, `GetFileInformationByHandle`, `GetFinalPathNameByHandleW` | Windows | Content files: open the exact name without the clean-up of dots, spaces and device names, then check the real name |
 | `StartServiceCtrlDispatcherW`, `RegisterServiceCtrlHandlerExW`, `SetServiceStatus` | Windows | Run as a service (`WindowsService`); .NET has this only in a package |

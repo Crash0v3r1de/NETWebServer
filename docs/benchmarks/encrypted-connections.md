@@ -80,7 +80,7 @@ One small request for each connection.
 | 50 MB, HTTP/2 | 1,108 | 1,496 | | 3.7 s | 2.5 s | |
 | 50 MB, HTTP/3 | 764 | 484 | | 5.4 s | 7.3 s | |
 
-**Why small files take twice as long is not TLS.** Without encryption a request takes 89 µs and with nginx 47 µs. TLS adds about 33 µs and with nginx about 16 µs. Most of the rest is opening and checking the file each time; that belongs to the performance pass.
+**Why small files take twice as long is not TLS.** Without encryption a request takes 89 µs and with nginx 47 µs (67 µs since then, see [static-files.md](static-files.md)). TLS adds about 33 µs and with nginx about 16 µs. Most of the rest is opening and checking the file each time; that belongs to the performance pass.
 
 ### Memory for each waiting connection
 

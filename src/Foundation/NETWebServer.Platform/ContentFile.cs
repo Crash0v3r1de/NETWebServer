@@ -36,6 +36,130 @@ public static partial class ContentFile
         OperatingSystem.IsWindows() ? OpenWindows(path, noFollow: false, out handle, out facts) : OpenUnix(path, out handle, out facts);
 
     /// <summary>
+    /// Like <see cref="TryOpen(string, out SafeFileHandle?, out FileFacts)"/>, and says whether the
+    /// system itself has made sure that no part of the path was a link. Then the file is where its
+    /// path says, and needs no further check.
+    /// </summary>
+    /// <param name="path">An absolute path without dot segments.</param>
+    /// <param name="handle">The open file, or null.</param>
+    /// <param name="facts">Its size and time.</param>
+    /// <param name="withoutLinks">False if there was a link, or if this system cannot tell.</param>
+    public static OpenError TryOpen(string path, out SafeFileHandle? handle, out FileFacts facts, out bool withoutLinks)
+    {
+        withoutLinks = false;
+        if (OperatingSystem.IsLinux())
+        {
+            handle = OpenWithoutLinks(path, out int error);
+            if (handle is not null)
+            {
+                withoutLinks = true;
+                return CheckUnix(ref handle, out facts);
+            }
+
+            // Anything else can mean a link, an old kernel, or a container that forbids this call.
+            if (error is NoEntry)
+            {
+                facts = default;
+                return OpenError.NotFound;
+            }
+        }
+
+        return TryOpen(path, out handle, out facts);
+    }
+
+    /// <summary>
+    /// The real place of an open file, for <see cref="IsAt"/>. Cheaper than <see cref="RealPath"/>
+    /// on Windows, because it needs no drive letter.
+    /// </summary>
+    public static string? PlaceOf(SafeFileHandle handle) =>
+        OperatingSystem.IsWindows() ? RealPathWindows(handle, DeviceNames) : RealPathUnix(handle);
+
+    /// <summary>Whether an open file is really at this path below a directory, with exactly these names.</summary>
+    /// <param name="handle">The open file.</param>
+    /// <param name="place">What <see cref="PlaceOf"/> has said about the directory.</param>
+    /// <param name="relative">The rest of the path. Empty for the directory itself.</param>
+    public static bool IsAt(SafeFileHandle handle, ReadOnlySpan<char> place, ReadOnlySpan<char> relative)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Matches(RealPathUnix(handle), place, relative);
+        }
+
+        Span<char> buffer = stackalloc char[512];
+        uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, DeviceNames);
+        return length > 0 && length < buffer.Length && Matches(buffer[..(int)length], place, relative);
+    }
+
+    /// <summary>
+    /// Reads part of a file at once, without the way over the thread pool that finished
+    /// asynchronous reads take. That is much faster if the content is in the system's cache, as with
+    /// most small files. Otherwise it holds the thread until the disk has answered.
+    /// </summary>
+    /// <returns>How much was read. Zero at the end of the file.</returns>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    public static int Read(SafeFileHandle handle, Span<byte> buffer, long position)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return RandomAccess.Read(handle, buffer, position);
+        }
+
+        // The lowest bit of the event keeps the result away from the thread pool.
+        nint finished = ReadFinished.Value!.SafeWaitHandle.DangerousGetHandle();
+        var operation = new NativeOverlapped { OffsetLow = (int)position, OffsetHigh = (int)(position >> 32), EventHandle = finished | 1 };
+        unsafe
+        {
+            fixed (byte* start = buffer)
+            {
+                // The system may write to both until the operation has ended, so nothing returns before.
+                if (ReadFile(handle, start, (uint)buffer.Length, null, &operation) == 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error is not (0 or Pending))
+                    {
+                        return error == EndOfFile ? 0 : throw new IOException($"error {error}");
+                    }
+                }
+
+                if (GetOverlappedResult(handle, &operation, out uint count, wait: 1) == 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    return error == EndOfFile ? 0 : throw new IOException($"error {error}");
+                }
+
+                return (int)count;
+            }
+        }
+    }
+
+    private static bool Matches(ReadOnlySpan<char> real, ReadOnlySpan<char> place, ReadOnlySpan<char> relative)
+    {
+        if (!real.StartsWith(place, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> rest = real[place.Length..];
+        if (relative.IsEmpty)
+        {
+            return rest.IsEmpty;
+        }
+
+        // Only a root directory ends with a separator.
+        if (place[^1] != Path.DirectorySeparatorChar)
+        {
+            if (rest.IsEmpty || rest[0] != Path.DirectorySeparatorChar)
+            {
+                return false;
+            }
+
+            rest = rest[1..];
+        }
+
+        return rest.SequenceEqual(relative);
+    }
+
+    /// <summary>
     /// The real path of an open file: without symbolic links, and on Windows with long names in
     /// their real case. Null if the file has no path any more.
     /// </summary>
@@ -95,8 +219,8 @@ public static partial class ContentFile
     }
 
     /// <summary>Puts a name after a directory, which may be a root that already ends with a separator.</summary>
-    public static string Join(string directory, string name) =>
-        directory.EndsWith(Path.DirectorySeparatorChar) ? directory + name : $"{directory}{Path.DirectorySeparatorChar}{name}";
+    public static string Join(string directory, ReadOnlySpan<char> name) =>
+        string.Concat(directory, directory.EndsWith(Path.DirectorySeparatorChar) ? "" : Path.DirectorySeparatorChar.ToString(), name);
 
     // --- Windows ---
 
@@ -108,6 +232,12 @@ public static partial class ContentFile
     private const uint OpenReparsePoint = 0x00200000;
     private const uint FileTypeDisk = 1;
     private const uint DirectoryAttribute = 0x10;
+    private const uint DeviceNames = 2;
+    private const int EndOfFile = 38;
+    private const int Pending = 997;
+
+    // One for each thread, because a thread waits for only one read at a time.
+    private static readonly ThreadLocal<ManualResetEvent> ReadFinished = new(() => new ManualResetEvent(false));
 
     /// <summary>The form that turns off the clean-up of names. Without it, "a.txt." and "a.txt" are the same.</summary>
     private const string Verbatim = @"\\?\";
@@ -152,14 +282,14 @@ public static partial class ContentFile
     }
 
     [SupportedOSPlatform("windows")]
-    private static string? RealPathWindows(SafeFileHandle handle)
+    private static string? RealPathWindows(SafeFileHandle handle, uint form = 0)
     {
         Span<char> buffer = stackalloc char[512];
-        uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, 0);
+        uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Length, form);
         if (length > buffer.Length)
         {
             buffer = new char[length];
-            length = GetFinalPathNameByHandle(handle, buffer, length, 0);
+            length = GetFinalPathNameByHandle(handle, buffer, length, form);
         }
 
         return length == 0 || length > buffer.Length ? null : buffer[..(int)length].ToString();
@@ -197,6 +327,14 @@ public static partial class ContentFile
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial uint GetFinalPathNameByHandle(SafeFileHandle handle, Span<char> path, uint length, uint flags);
 
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static unsafe partial int ReadFile(SafeFileHandle handle, byte* buffer, uint length, uint* count, NativeOverlapped* operation);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static unsafe partial int GetOverlappedResult(SafeFileHandle handle, NativeOverlapped* operation, out uint count, int wait);
+
     // --- Linux ---
 
     private const int ReadOnlyFlags = 0x800 | 0x80000; // O_NONBLOCK, so that a pipe cannot stop the thread, and O_CLOEXEC
@@ -205,6 +343,10 @@ public static partial class ContentFile
     private const int TypeMask = 0xF000;
     private const int DirectoryType = 0x4000;
     private const int RegularType = 0x8000;
+    private const int NoEntry = 2;
+    private const int CurrentDirectory = -100;
+    private const nint OpenAt2Call = 437; // The same number on every processor.
+    private const ulong ResolveWithoutLinks = 0x04;
 
     private static OpenError OpenUnix(string path, out SafeFileHandle? handle, out FileFacts facts)
     {
@@ -224,10 +366,24 @@ public static partial class ContentFile
             };
         }
 
-        int type = StatX(handle, "", EmptyPath, BasicFacts, out UnixFacts found) == 0 ? found.Mode & TypeMask : 0;
+        return CheckUnix(ref handle, out facts);
+    }
+
+    private static SafeFileHandle? OpenWithoutLinks(string path, out int error)
+    {
+        var how = new OpenHow { Flags = ReadOnlyFlags, Resolve = ResolveWithoutLinks };
+        nint descriptor = OpenAt2(OpenAt2Call, CurrentDirectory, path, ref how, Marshal.SizeOf<OpenHow>());
+        error = descriptor < 0 ? Marshal.GetLastPInvokeError() : 0;
+        return descriptor < 0 ? null : new SafeFileHandle(descriptor, ownsHandle: true);
+    }
+
+    private static OpenError CheckUnix(ref SafeFileHandle? handle, out FileFacts facts)
+    {
+        facts = default;
+        int type = StatX(handle!, "", EmptyPath, BasicFacts, out UnixFacts found) == 0 ? found.Mode & TypeMask : 0;
         if (type is not (DirectoryType or RegularType))
         {
-            handle.Dispose();
+            handle!.Dispose();
             handle = null;
             return OpenError.NotFound;
         }
@@ -265,6 +421,19 @@ public static partial class ContentFile
         [FieldOffset(120)]
         public uint ModifiedNanoseconds;
     }
+
+    /// <summary><c>struct open_how</c>.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OpenHow
+    {
+        public ulong Flags;
+        public ulong Mode;
+        public ulong Resolve;
+    }
+
+    // The C library has no function for openat2 of its own on the systems that are supported.
+    [LibraryImport("libc", EntryPoint = "syscall", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint OpenAt2(nint number, nint directory, string path, ref OpenHow how, nint size);
 
     [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial SafeFileHandle Open(string path, int flags);

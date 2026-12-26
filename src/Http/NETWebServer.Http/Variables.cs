@@ -13,6 +13,8 @@ public delegate bool VariableGetter(HttpExchange exchange, ref ByteWriter writer
 /// <summary>The <c>$name</c> variables, looked up by name once when the configuration loads.</summary>
 public static class Variables
 {
+    private static readonly LocalClock Clock = new();
+
     private static readonly string Version = typeof(Variables).Assembly.GetName().Version!.ToString(3);
 
     private static readonly FrozenDictionary<string, VariableGetter> Known = new Dictionary<string, VariableGetter>
@@ -117,16 +119,7 @@ public static class Variables
             w.AppendFormatted(DateTimeOffset.Now, "yyyy-MM-ddTHH:mm:sszzz");
             return true;
         },
-        ["time_local"] = static (_, ref w) =>
-        {
-            DateTimeOffset now = DateTimeOffset.Now;
-            w.AppendFormatted(now, "dd/MMM/yyyy:HH:mm:ss ");
-            int offset = (int)now.Offset.TotalMinutes;
-            w.Append(offset < 0 ? (byte)'-' : (byte)'+');
-            w.AppendPadded(Math.Abs(offset) / 60, 2);
-            w.AppendPadded(Math.Abs(offset) % 60, 2);
-            return true;
-        },
+        ["time_local"] = static (_, ref w) => Bytes(Clock.Bytes, ref w),
         ["hostname"] = HostName(),
 
         // The parameter files that come with nginx use it. It is the version of this server.

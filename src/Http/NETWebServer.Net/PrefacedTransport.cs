@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using Microsoft.Win32.SafeHandles;
 
 namespace NETWebServer.Net;
 
@@ -34,6 +35,11 @@ public sealed class PrefacedTransport : Transport
     }
 
     public override ValueTask<IoResult> SendAsync(ReadOnlyMemory<byte> data) => _inner.SendAsync(data);
+
+    public override bool SendsFiles => _inner.SendsFiles;
+
+    public override IoResult SendFile(ReadOnlySpan<byte> before, SafeFileHandle file, long position, int count) =>
+        _inner.SendFile(before, file, position, count);
 
     public override void AllowBothDirections() => _inner.AllowBothDirections();
 

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Microsoft.Win32.SafeHandles;
 using NETWebServer.Core;
 using NETWebServer.Logging;
 using NETWebServer.Net;
@@ -924,6 +925,44 @@ internal sealed class Http1Connection : Connection, ITimeoutHandler
         {
             throw ClientGone();
         }
+    }
+
+    internal bool SendsFiles => _transport.SendsFiles;
+
+    /// <summary>Sends the head, if it is still waiting, and as much of the file as fits now.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    internal async ValueTask<int> SendFileAsync(Http1Exchange exchange, SafeFileHandle file, long position, int count)
+    {
+        if (!exchange.HasStarted && !await WriteHeadAsync(exchange).ConfigureAwait(false))
+        {
+            throw ClientGone();
+        }
+
+        if (exchange.ContentLength is not { } declared || exchange.BodyBytesQueued + count > declared)
+        {
+            throw new InvalidOperationException("The response body is longer than its declared length.");
+        }
+
+        IoResult result = _transport.SendFile(_output.Span[.._outputLength], file, position, count);
+        if (!result.Ok)
+        {
+            CountSent(result);
+            throw ClientGone();
+        }
+
+        if (result.Bytes == 0)
+        {
+            return 0;
+        }
+
+        // Counts what was sent, so it comes after the counts of what was given to send.
+        int head = Math.Min(result.Bytes, _outputLength);
+        int body = result.Bytes - head;
+        exchange.CountQueued(0, body);
+        CountSent(result);
+        _output.Span[head.._outputLength].CopyTo(_output.Span);
+        _outputLength -= head;
+        return body;
     }
 
     private ValueTask<bool> WriteHeadAsync(Http1Exchange exchange)
