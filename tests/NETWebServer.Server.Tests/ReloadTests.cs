@@ -170,6 +170,9 @@ public class ReloadTests(ITestOutputHelper output)
                         Interlocked.Increment(ref served);
                     }
                 }
+
+                // Windows keeps each port back for two minutes. Without a pause the clients would use up all of them.
+                await Task.Delay(25);
             }
         }
 
@@ -196,7 +199,12 @@ public class ReloadTests(ITestOutputHelper output)
         server.Process.Refresh();
         output.WriteLine($"memory: {memoryEarly >> 20} MB after {Reloads / 2} reloads, {Memory(server.Process) >> 20} MB at the end");
 
-        Assert.Empty(problems.Take(5));
+        foreach (string problem in problems.Take(5))
+        {
+            output.WriteLine(problem);
+        }
+
+        Assert.Empty(problems.Select(p => p.Split('\n')[0]).Take(5));
         Assert.True(served > Reloads, $"only {served} requests");
         Assert.Equal(["CN=one.test", "CN=two.test"], names.Keys.Order());
         Assert.True(Memory(server.Process) < memoryEarly + (20 << 20), "memory grows with each reload");

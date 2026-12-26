@@ -26,6 +26,32 @@ public enum UpstreamProblem
 
     /// <summary>The memory budget is used up. The server is not to blame.</summary>
     NoMemory,
+
+    /// <summary>This machine cannot open another connection now. The server is not to blame.</summary>
+    LocalLimit,
+}
+
+public static class UpstreamProblems
+{
+    /// <summary>
+    /// Whether the problem says something about the server. A server that is taken out of use
+    /// because of a shortage on this machine would turn a short shortage into an outage.
+    /// </summary>
+    public static bool IsServersFault(this UpstreamProblem problem) =>
+        problem is not (UpstreamProblem.None or UpstreamProblem.NoMemory or UpstreamProblem.LocalLimit);
+
+    /// <summary>What a failed attempt to connect means, and an explanation for the log.</summary>
+    public static (UpstreamProblem Problem, string Reason) Explain(SocketError error) => error switch
+    {
+        SocketError.TimedOut => (UpstreamProblem.Timeout, "it did not accept the connection in time"),
+
+        // Windows says the first and Linux the second when every local port is taken.
+        SocketError.AddressAlreadyInUse or SocketError.AddressNotAvailable =>
+            (UpstreamProblem.LocalLimit, "this machine has no free port for another connection to it; a higher \"keepalive\" in the upstream needs fewer"),
+        SocketError.TooManyOpenSockets or SocketError.NoBufferSpaceAvailable or SocketError.ProcessLimit =>
+            (UpstreamProblem.LocalLimit, $"this machine cannot open another connection: {error}"),
+        _ => (UpstreamProblem.Error, $"cannot connect: {error}"),
+    };
 }
 
 /// <param name="Connection">The open connection, or null.</param>
@@ -186,14 +212,13 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
 
     private static async ValueTask<(Transport? Transport, UpstreamProblem Problem, string? Reason)> ConnectAsync(EndPoint address, TimerWheel timers, long timeoutMs)
     {
-        const string TooLate = "it did not accept the connection in time";
         if (address is PipeEndPoint pipe && OperatingSystem.IsWindows())
         {
             (PipeTransport? connected, PipeError problem) = await PipeTransport.ConnectAsync(pipe, timeoutMs).ConfigureAwait(false);
             return problem switch
             {
                 PipeError.None => (connected, UpstreamProblem.None, null),
-                PipeError.Busy => (null, UpstreamProblem.Timeout, TooLate),
+                PipeError.Busy => (null, UpstreamProblem.Timeout, UpstreamProblems.Explain(SocketError.TimedOut).Reason),
                 PipeError.NotFound => (null, UpstreamProblem.Error, "cannot connect: nothing has created the pipe; is the service running?"),
                 PipeError.Denied => (null, UpstreamProblem.Error, "cannot connect: this account may not use the pipe"),
                 PipeError.WrongOwner => (null, UpstreamProblem.Error, "the pipe was created by another account than expected, so nothing was sent to it"),
@@ -202,9 +227,13 @@ public sealed class UpstreamConnection : ITimeoutHandler, IDisposable
         }
 
         (Socket? socket, SocketError error) = await Connector.ConnectAsync(address, timers, timeoutMs).ConfigureAwait(false);
-        return socket is not null ? (new SocketTransport(socket), UpstreamProblem.None, null)
-            : error == SocketError.TimedOut ? (null, UpstreamProblem.Timeout, TooLate)
-            : (null, UpstreamProblem.Error, $"cannot connect: {error}");
+        if (socket is not null)
+        {
+            return (new SocketTransport(socket), UpstreamProblem.None, null);
+        }
+
+        (UpstreamProblem kind, string explanation) = UpstreamProblems.Explain(error);
+        return (null, kind, explanation);
     }
 
     void ITimeoutHandler.OnTimeout()

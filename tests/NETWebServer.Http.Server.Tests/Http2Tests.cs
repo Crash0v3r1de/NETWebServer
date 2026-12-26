@@ -544,7 +544,7 @@ public class Http2Tests
         {
             using var handler = new SocketsHttpHandler { UseProxy = false, InitialHttp2StreamWindowSize = 1 << 20 };
             handler.SslOptions.RemoteCertificateValidationCallback = delegate { return true; };
-            handler.SslOptions.EnabledSslProtocols = i % 2 == 0 ? System.Security.Authentication.SslProtocols.Tls12 : System.Security.Authentication.SslProtocols.Tls13;
+            handler.SslOptions.EnabledSslProtocols = i % 2 == 0 || !NETWebServer.Platform.SystemInfo.HasTls13 ? System.Security.Authentication.SslProtocols.Tls12 : System.Security.Authentication.SslProtocols.Tls13;
             using var client = new HttpClient(handler) { DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact };
             using HttpResponseMessage response = await client.GetAsync($"https://{server.Listener!.Address}/large", HttpCompletionOption.ResponseHeadersRead, stop);
             await using Stream body = await response.Content.ReadAsStreamAsync(stop);

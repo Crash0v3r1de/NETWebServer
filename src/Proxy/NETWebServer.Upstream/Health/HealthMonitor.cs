@@ -135,8 +135,8 @@ internal sealed class HealthMonitor(UpstreamGroup group, HealthCheckSettings set
                 _peer, Services, Settings.Tls, Settings.Tls is null ? "" : host.Trim('[', ']'), Left(end), Settings.GrpcService is null ? null : Http2Client.Wrap, address).ConfigureAwait(false);
             if (opened.Connection is not { } connection)
             {
-                // Without memory nothing is known about the server.
-                return opened.Problem == UpstreamProblem.NoMemory && _peer.IsHealthy ? null : opened.Reason;
+                // After a shortage on this machine nothing is known about the server.
+                return !opened.Problem.IsServersFault() && _peer.IsHealthy ? null : opened.Reason;
             }
 
             try

@@ -18,6 +18,8 @@ Mixed traffic for three days, while the configuration is reloaded every ten minu
 
 `errors.log` has every wrong or missing answer. The only thing that is not an error is a connection that the server closes between two requests; the client then sends the request again (`reopened`). `h2load` cannot do that when a reload ends an HTTP/2 connection, so those requests are counted as `burst_turned_away`; nginx shows the same.
 
+Two kinds of errors come from Windows and not from the server, because all clients share one address: new connections that get no answer, and 503 during the minute of full speed through the proxy. [Ports and waiting times](../../docs/windows-ports.md) explains both.
+
 ## Running it
 
 Run it only on machines for tests. The clients need Python 3.11, `h2load`, and a `curl` with HTTP/3 for `--curl 2,3`.

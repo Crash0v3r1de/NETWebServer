@@ -107,6 +107,8 @@ upstream app {
 | `time=` | 30s | How long the server gets no requests. Then one request at a time tries it. If that fails, the time doubles, up to eight times |
 | `max_ejected=` | 50% | The largest share of servers that may be missing. A group with one server is never cut off, unless this is 100% |
 
+**When this machine runs out of ports.** Every new connection to a server needs a local port, and the system keeps it back for a while afterwards: Windows for two minutes, Linux for one. Windows has 16,384 of them and Linux about 28,000 for each server. With a small `keepalive` and many requests at the same time they can run out. The error log then says `this machine has no free port for another connection to it`, and clients get 503. The server behind the proxy is not to blame and stays in use. Set `keepalive` to about the number of requests that are answered at the same time. More about this for Windows is in [ports and waiting times](windows-ports.md).
+
 ## Watching it
 
 - The error log says when a server is left out (`E4001`), is used again (`E4003`), or the retry budget is used up (`E4004`).
@@ -121,3 +123,4 @@ upstream app {
 - With `consistent`, all weights together may be at most 10,000.
 - Not supported: `sticky route`, `sticky learn`, `least_time ... inflight`, `state`, `ntlm`. `zone` is accepted and has no effect, because there is one process.
 - What is known about servers starts new with each reload.
+- A shortage of local ports or open files does not count as a failure of the server. nginx leaves the server out for `fail_timeout`.

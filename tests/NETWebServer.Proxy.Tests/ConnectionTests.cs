@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using NETWebServer.Http.Features.Tests;
 using NETWebServer.Http.Server.Tests;
+using NETWebServer.Upstream;
 
 namespace NETWebServer.Proxy.Tests;
 
@@ -21,6 +23,21 @@ public sealed class ConnectionTests : ProxyTest
         {
             await call.Stream.WriteAsync(buffer.AsMemory(0, count));
         }
+    }
+
+    [Theory]
+    [InlineData(SocketError.AddressAlreadyInUse, UpstreamProblem.LocalLimit)]
+    [InlineData(SocketError.AddressNotAvailable, UpstreamProblem.LocalLimit)]
+    [InlineData(SocketError.TooManyOpenSockets, UpstreamProblem.LocalLimit)]
+    [InlineData(SocketError.NoBufferSpaceAvailable, UpstreamProblem.LocalLimit)]
+    [InlineData(SocketError.ConnectionRefused, UpstreamProblem.Error)]
+    [InlineData(SocketError.HostUnreachable, UpstreamProblem.Error)]
+    [InlineData(SocketError.TimedOut, UpstreamProblem.Timeout)]
+    public void A_shortage_on_this_machine_is_not_the_servers_fault(SocketError error, UpstreamProblem expected)
+    {
+        UpstreamProblem problem = UpstreamProblems.Explain(error).Problem;
+        Assert.Equal(expected, problem);
+        Assert.Equal(expected != UpstreamProblem.LocalLimit, problem.IsServersFault());
     }
 
     [Fact]

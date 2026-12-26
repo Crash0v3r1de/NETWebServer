@@ -75,6 +75,9 @@ public sealed class Http3Tests : IDisposable
     {
         await using TestServer server = Server();
         using HttpClient client = Browser(server);
+
+        // 150 MB in all. A small arm64 machine without instructions for AES needs 10 s for that, and longer beside other tests.
+        client.Timeout = TimeSpan.FromMinutes(3);
         byte[] large = new byte[200_000];
         new Random(1).NextBytes(large);
         await Task.WhenAll(Enumerable.Range(0, 200).Select(async i =>

@@ -281,7 +281,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                     if (result.Connection is null)
                     {
                         // Nothing was sent, so any request can go to another server.
-                        failed = result.Problem != UpstreamProblem.NoMemory;
+                        failed = result.Problem.IsServersFault();
                         _failure = StaleFor(result.Problem);
                         _retry = MayRetry(FlagOf(result.Problem), wasSent: false);
                         Log(LogLevel.Error, result.Reason!, peer);
@@ -330,7 +330,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
                     continue;
                 }
 
-                failed = connection.Problem != UpstreamProblem.NoMemory;
+                failed = connection.Problem.IsServersFault();
                 _failure = StaleFor(connection.Problem);
                 _retry = MayRetry(FlagOf(connection.Problem), wasSent: connection.BytesSent > 0) && _use.Group.HasOther(_choice)
                     && (connection.BytesSent == 0 || last || _use.Group.TryRetry());
@@ -360,7 +360,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
         catch (UpstreamFailure e)
         {
             await EndUploadAsync().ConfigureAwait(false);
-            failed = e.Problem != UpstreamProblem.NoMemory;
+            failed = e.Problem.IsServersFault();
             Log(LogLevel.Error, e.Message, peer);
             throw new HttpFailure(StatusOf(e.Problem), "the response from the server behind the proxy is not complete");
         }
@@ -390,7 +390,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
 
     private static NextUpstream FlagOf(UpstreamProblem problem) => problem switch
     {
-        UpstreamProblem.Error => NextUpstream.Error,
+        UpstreamProblem.Error or UpstreamProblem.LocalLimit => NextUpstream.Error,
         UpstreamProblem.Timeout => NextUpstream.Timeout,
         UpstreamProblem.InvalidResponse => NextUpstream.InvalidHeader,
         _ => NextUpstream.None,
@@ -411,7 +411,7 @@ internal sealed partial class ProxyRequest(ObjectPool<ProxyRequest> pool) : IReq
     private static int StatusOf(UpstreamProblem problem) => problem switch
     {
         UpstreamProblem.Timeout => 504,
-        UpstreamProblem.NoMemory => 503,
+        UpstreamProblem.NoMemory or UpstreamProblem.LocalLimit => 503,
         _ => 502,
     };
 

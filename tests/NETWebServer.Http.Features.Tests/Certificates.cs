@@ -97,7 +97,9 @@ internal sealed class Certificates : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+            // An administrator's certificates go to the store of the machine, which the user's store also shows.
+            bool isAdministrator = Environment.IsPrivilegedProcess;
+            using var store = new X509Store(StoreName.CertificateAuthority, isAdministrator ? StoreLocation.LocalMachine : StoreLocation.CurrentUser);
             store.Open(OpenFlags.ReadWrite);
             store.Remove(certificate);
         }

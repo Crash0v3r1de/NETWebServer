@@ -474,11 +474,11 @@ internal sealed class StreamSession : Connection, ITimeoutHandler
                 }
             }
 
-            bool isServersFault = result.Problem != UpstreamProblem.NoMemory;
+            bool isServersFault = result.Problem.IsServersFault();
             use.Group.Release(_choice, peer, new Outcome(isServersFault, isServersFault ? true : null));
             Write(LogLevel.Error, LogEvent.UpstreamFailed, $"cannot use server {Encoding.UTF8.GetString(peer.Name.Span)}: {result.Reason}");
             long triesMs = (long)settings.TriesTimeout!.Value.TotalMilliseconds;
-            if (!isServersFault || _aborted || !settings.TryNext!.Value || !use.Group.HasOther(_choice)
+            if (result.Problem == UpstreamProblem.NoMemory || _aborted || !settings.TryNext!.Value || !use.Group.HasOther(_choice)
                 || (settings.MaxTries > 0 && _choice.Tried.Count >= settings.MaxTries)
                 || (triesMs > 0 && PreciseTime.Milliseconds - started >= triesMs))
             {
