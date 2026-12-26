@@ -1,9 +1,11 @@
 #pragma warning disable CA1416 // Skipped where QUIC does not exist.
 using System.Net;
 using System.Net.Quic;
+using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using NETWebServer.Http.Features.Tests;
+using NETWebServer.Net.Tls;
 using NETWebServer.Protocols.Http3;
 using static NETWebServer.Http.Server.Tests.Http3RawClient;
 
@@ -42,6 +44,50 @@ public sealed class Http3Tests : IDisposable
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             Timeout = TimeSpan.FromSeconds(30),
         };
+    }
+
+    /// <summary>.NET 10 forgets some memory for each stream that was written to.</summary>
+    [Fact]
+    public async Task Closing_a_stream_frees_all_of_its_memory()
+    {
+        var protocol = new System.Net.Security.SslApplicationProtocol("test");
+        using X509Certificate2 made = Certificates.Issue(_authority, "localhost");
+        using X509Certificate2 certificate = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pkcs12), null);
+        await using QuicListener listener = await QuicListener.ListenAsync(new QuicListenerOptions
+        {
+            ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
+            ApplicationProtocols = [protocol],
+            ConnectionOptionsCallback = (_, _, _) => ValueTask.FromResult(new QuicServerConnectionOptions
+            {
+                DefaultStreamErrorCode = 0,
+                DefaultCloseErrorCode = 0,
+                ServerAuthenticationOptions = new() { ServerCertificate = certificate, ApplicationProtocols = [protocol] },
+            }),
+        }, TestContext.Current.CancellationToken);
+        await using QuicConnection client = await QuicConnection.ConnectAsync(new QuicClientConnectionOptions
+        {
+            RemoteEndPoint = listener.LocalEndPoint,
+            DefaultStreamErrorCode = 0,
+            DefaultCloseErrorCode = 0,
+            ClientAuthenticationOptions = new() { TargetHost = "localhost", ApplicationProtocols = [protocol], RemoteCertificateValidationCallback = (_, _, _, _) => true },
+        }, TestContext.Current.CancellationToken);
+        await using QuicConnection server = await listener.AcceptConnectionAsync(TestContext.Current.CancellationToken);
+        QuicStream stream = await client.OpenOutboundStreamAsync(QuicStreamType.Unidirectional, TestContext.Current.CancellationToken);
+        await stream.WriteAsync("hello"u8.ToArray(), completeWrites: true, TestContext.Current.CancellationToken);
+        await using (QuicStream other = await server.AcceptInboundStreamAsync(TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(5, await other.ReadAtLeastAsync(new byte[10], 10, throwOnEndOfStream: false, TestContext.Current.CancellationToken));
+        }
+
+        // This tells us when a new version of .NET makes the workaround unnecessary.
+        FieldInfo field = typeof(QuicStream).GetField("_sendBuffers", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.True(field.FieldType.IsValueType, "QuicStreams.CloseAsync is not needed any more.");
+        Assert.Equal(1, Count());
+        await QuicStreams.CloseAsync(stream);
+        Assert.Equal(0, Count());
+        await QuicStreams.CloseAsync(stream);
+
+        int Count() => (int)field.FieldType.GetProperty("Count")!.GetValue(field.GetValue(stream))!;
     }
 
     [Fact]

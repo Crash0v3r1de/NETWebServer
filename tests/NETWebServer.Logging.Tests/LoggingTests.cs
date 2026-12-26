@@ -115,10 +115,10 @@ public sealed class LoggingTests : IDisposable
         using var pump = new LogPump();
         LogChannel channel = pump.Open(output, LogOverflow.Drop);
         byte[] entry = new byte[1000];
-        Task<int> writer = Task.Run(() => Enumerable.Range(0, 1000).Count(_ => channel.Write(entry)));
+        Task<int> writer = Task.Run(() => Enumerable.Range(0, 10_000).Count(_ => channel.Write(entry)));
         int accepted = await writer.WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.InRange(accepted, 100, 200);
-        Assert.Equal(1000 - accepted, channel.Dropped);
+        Assert.InRange(accepted, LogChannel.MaxExtraBytes / 1100, LogChannel.MaxExtraBytes / 1000 + 200);
+        Assert.Equal(10_000 - accepted, channel.Dropped);
         output.Release.Set();
     }
 
@@ -131,17 +131,17 @@ public sealed class LoggingTests : IDisposable
         byte[] entry = new byte[1000];
         Task writer = Task.Run(() =>
         {
-            for (int i = 0; i < 1000; i++)
+            for (int i = 0; i < 20_000; i++)
             {
                 Assert.True(channel.Write(entry));
             }
         });
-        await Task.Delay(300);
+        await Task.Delay(1000);
         Assert.False(writer.IsCompleted);
         output.Release.Set();
         await writer.WaitAsync(TimeSpan.FromSeconds(10));
         pump.Close(channel);
-        Assert.Equal(1_000_000, output.Bytes);
+        Assert.Equal(20_000_000, output.Bytes);
         Assert.Equal(0, channel.Dropped);
     }
 
@@ -174,6 +174,54 @@ public sealed class LoggingTests : IDisposable
         Assert.Equal(2 * LogChannel.ChunkBytes, budget.Used);
         pump.Close(channel);
         Assert.Equal(0, budget.Used);
+    }
+
+    /// <summary>A disk that stops for a moment loses nothing, and the memory for it is given back.</summary>
+    [Fact]
+    public async Task A_short_pause_of_the_disk_loses_nothing()
+    {
+        var output = new StuckOutput();
+        var budget = new MemoryBudget(64 << 20);
+        using var pump = new LogPump(budget);
+        LogChannel channel = pump.Open(output, LogOverflow.Drop);
+        string text = "";
+        for (int i = 0; i < 60_000; i++)
+        {
+            Assert.True(channel.Write(Encoding.ASCII.GetBytes(text = $"entry {i:D8} 0123456789012345678901234567890123456789\n")));
+        }
+
+        Assert.InRange(budget.Used, 60_000 * text.Length, LogChannel.MaxExtraBytes);
+        output.Release.Set();
+        for (int i = 0; i < 100 && budget.Used > 2 * LogChannel.ChunkBytes; i++)
+        {
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(2 * LogChannel.ChunkBytes, budget.Used);
+        pump.Close(channel);
+        Assert.Equal(0, budget.Used);
+        Assert.Equal(60_000L * text.Length, output.Bytes);
+        Assert.Equal(0, channel.Dropped);
+    }
+
+    /// <summary>When memory is short, a log keeps to the buffers that it has.</summary>
+    [Fact]
+    public void Logs_do_not_grow_when_memory_is_short()
+    {
+        var output = new StuckOutput();
+        var budget = new MemoryBudget(2 << 20);
+        using var pump = new LogPump(budget);
+        LogChannel channel = pump.Open(output, LogOverflow.Drop);
+        Assert.True(budget.TryCharge(MemoryUse.Buffers, 1600 << 10));
+        long before = budget.Used;
+        for (int i = 0; i < 5000; i++)
+        {
+            channel.Write(new byte[100]);
+        }
+
+        Assert.Equal(before, budget.Used);
+        Assert.InRange(channel.Dropped, 1000, 5000);
+        output.Release.Set();
     }
 
     [Theory]

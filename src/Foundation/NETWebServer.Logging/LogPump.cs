@@ -29,7 +29,8 @@ public sealed class LogPump : IDisposable
     public LogPump(MemoryBudget? budget = null)
     {
         _budget = budget;
-        _thread = new Thread(Run) { IsBackground = true, Name = "nws-log" };
+        // It does little, but must not wait for its turn while requests use every processor. Linux ignores this.
+        _thread = new Thread(Run) { IsBackground = true, Name = "nws-log", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
 
@@ -147,6 +148,12 @@ public sealed class LogChannel
     /// <summary>The longest entry. Longer ones are cut off.</summary>
     public const int MaxEntryBytes = 32 * 1024;
 
+    /// <summary>
+    /// How much more a log may keep in memory while the disk is busy, for example during a virus
+    /// scan. Used only while it is needed, and not when the server's memory is short.
+    /// </summary>
+    public const int MaxExtraBytes = 8 * 1024 * 1024;
+
     /// <summary>How long to wait before writing to a failed output again.</summary>
     internal const int RetryMs = 1000;
 
@@ -158,6 +165,7 @@ public sealed class LogChannel
     private readonly Stripe[] _stripes;
     private readonly Lock _outputLock = new();
     private long _dropped;
+    private int _extraChunks;
     private long _failedWrites;
     private volatile bool _reopen;
     private volatile bool _closed;
@@ -253,6 +261,12 @@ public sealed class LogChannel
                     break;
                 }
 
+                if (TryAddChunk())
+                {
+                    stripe.Queue();
+                    break;
+                }
+
                 if (_overflow == LogOverflow.Drop)
                 {
                     Interlocked.Increment(ref _dropped);
@@ -279,6 +293,24 @@ public sealed class LogChannel
         }
 
         return true;
+    }
+
+    private bool TryAddChunk()
+    {
+        if (Interlocked.Increment(ref _extraChunks) <= MaxExtraBytes / ChunkBytes
+            && (_budget is null || (_budget.Pressure == MemoryPressure.Normal && _budget.TryCharge(MemoryUse.Logging, ChunkBytes))))
+        {
+            return true;
+        }
+
+        Interlocked.Decrement(ref _extraChunks);
+        return false;
+    }
+
+    private void RemoveChunks(int count)
+    {
+        Interlocked.Add(ref _extraChunks, -count);
+        _budget?.Release(MemoryUse.Logging, (long)count * ChunkBytes);
     }
 
     internal void RequestReopen() => _reopen = true;
@@ -344,6 +376,7 @@ public sealed class LogChannel
                 lock (stripe)
                 {
                     lost += stripe.CountEntries();
+                    RemoveChunks(stripe.Waiting.Count);
                     stripe.Release(_budget);
                 }
             }
@@ -359,21 +392,32 @@ public sealed class LogChannel
 
     private bool DrainStripe(Stripe stripe)
     {
-        // Only what is there now: the waiting chunk and the one being filled. A busy log would
+        // Only what is there now: the waiting chunks and the one being filled. A busy log would
         // otherwise keep this thread for ever, and no other log would be written.
+        int rounds = 0;
         for (int round = 0; ; round++)
         {
             ReadOnlySpan<byte> chunk;
             lock (stripe)
             {
-                if (round == 2 && !_closed)
+                if (round == 0)
                 {
-                    if (stripe.Used + stripe.FullLength > 0)
+                    rounds = 2 + stripe.Waiting.Count;
+                }
+
+                if (round == rounds && !_closed)
+                {
+                    if (stripe.Used + stripe.FullLength + stripe.Waiting.Count > 0)
                     {
-                        _pump.Signal(urgent: stripe.FullLength > 0);
+                        _pump.Signal(urgent: stripe.FullLength + stripe.Waiting.Count > 0);
                     }
 
                     return true;
+                }
+
+                if (stripe.FullLength == 0 && stripe.TakeWaiting())
+                {
+                    RemoveChunks(1);
                 }
 
                 if (stripe.FullLength == 0)
@@ -446,6 +490,9 @@ public sealed class LogChannel
         /// <summary>Where to go on after a write that stored only a part.</summary>
         public int FullStart;
 
+        /// <summary>More full chunks, while the log thread is behind. They follow <see cref="Full"/>.</summary>
+        public readonly Queue<(byte[] Chunk, int Length)> Waiting = new();
+
         /// <summary>Creates the chunks on first use, so unused stripes cost nothing.</summary>
         public bool Prepare(MemoryBudget? budget)
         {
@@ -465,7 +512,7 @@ public sealed class LogChannel
         }
 
         public int CountEntries() => Active is null ? 0
-            : Active.AsSpan(0, Used).Count((byte)'\n') + Full.AsSpan(FullStart, FullLength - FullStart).Count((byte)'\n');
+            : Active.AsSpan(0, Used).Count((byte)'\n') + Waiting.Sum(w => w.Chunk.AsSpan(0, w.Length).Count((byte)'\n')) + Full.AsSpan(FullStart, FullLength - FullStart).Count((byte)'\n');
 
         public void Swap()
         {
@@ -474,8 +521,29 @@ public sealed class LogChannel
             Used = 0;
         }
 
+        /// <summary>Puts the active chunk behind the others and starts a new one.</summary>
+        public void Queue()
+        {
+            Waiting.Enqueue((Active!, Used));
+            Active = GC.AllocateUninitializedArray<byte>(ChunkBytes);
+            Used = 0;
+        }
+
+        /// <summary>Moves the oldest waiting chunk to <see cref="Full"/>, which must be free.</summary>
+        public bool TakeWaiting()
+        {
+            if (!Waiting.TryDequeue(out (byte[] Chunk, int Length) next))
+            {
+                return false;
+            }
+
+            (Full, FullLength) = next;
+            return true;
+        }
+
         public void Release(MemoryBudget? budget)
         {
+            Waiting.Clear();
             if (Active is not null)
             {
                 budget?.Release(MemoryUse.Logging, 2 * ChunkBytes);

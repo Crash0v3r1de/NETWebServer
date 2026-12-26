@@ -121,7 +121,7 @@ internal sealed class Http3Exchange : StreamExchange
             await _continue.ConfigureAwait(false);
         }
 
-        await Http3Connection.IgnoreAsync(_stream.DisposeAsync().AsTask()).ConfigureAwait(false);
+        await Http3Connection.IgnoreAsync(QuicStreams.CloseAsync(_stream)).ConfigureAwait(false);
         return isGone;
     }
 

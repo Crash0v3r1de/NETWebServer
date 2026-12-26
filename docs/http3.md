@@ -89,6 +89,10 @@ These settings of other versions apply too: `client_header_timeout`, `client_bod
 
 **What to do:** nothing in the server's configuration changes it, and .NET has no setting for it. Let programs that use HTTP/3 repeat requests that failed, or use HTTP/2 for them. Browsers were not tested with lost packets. With `error_log ... info` the server says why it lost a connection.
 
+## Memory on Linux
+
+MsQuic keeps the buffers for its packets after a busy moment and does not give them back: for each processor up to 256 for sending and 256 for receiving, about 35 MB together. The memory of the server can therefore grow for hours or days until it reaches that limit, on a machine with 8 processors at about 270 MB more. This is not counted in `memory_budget`. .NET has no setting for it.
+
 ## What protects the server
 
 | Attack | What happens |

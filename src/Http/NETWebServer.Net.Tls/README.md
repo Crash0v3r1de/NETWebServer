@@ -12,4 +12,5 @@ TLS on top of a `Transport`, using `SslStream`: Schannel on Windows and OpenSSL 
 - **Keys with a password** are opened by .NET. Only the form that OpenSSL wrote before version 3 is unpacked here (`EncryptedKey`), with the ciphers of .NET.
 - **One thread at a time in OpenSSL.** SslStream lets a connection be read and written at once, but does not protect the end of sending (`ShutdownAsync`) against a reader, which corrupts native memory. `SecureTransport` keeps the two apart.
 - **QUIC** asks for the same certificates and the same rules as TCP. A client is counted against its limits before the certificate is used. On Linux several programs could share a UDP port without noticing, so it is checked to be free first.
+- **QUIC streams** are closed with `QuicStreams.CloseAsync`, because .NET 10 forgets 32 bytes of memory for each stream that was written to.
 - **Must not:** know about HTTP.

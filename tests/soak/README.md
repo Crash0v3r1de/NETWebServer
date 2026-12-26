@@ -40,4 +40,4 @@ Run it only on machines for tests. The clients need Python 3.11, `h2load`, and a
 
 - The process is the same from the start to the end, and the error log has no `crit`, `alert` or `emerg`.
 - No wrong or missing answers.
-- After the first six hours, memory, handles and threads do not grow.
+- After the first six hours, memory, handles and threads do not grow. With HTTP/3 on Linux, memory grows for longer; [HTTP/3](../../docs/http3.md#memory-on-linux) says how far.

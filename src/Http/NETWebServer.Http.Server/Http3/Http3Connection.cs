@@ -170,7 +170,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
             await IgnoreAsync(_controlWrites).ConfigureAwait(false);
             if (_control is not null)
             {
-                await IgnoreAsync(_control.DisposeAsync().AsTask()).ConfigureAwait(false);
+                await IgnoreAsync(QuicStreams.CloseAsync(_control)).ConfigureAwait(false);
             }
 
             await IgnoreAsync(_client.Connection.DisposeAsync().AsTask()).ConfigureAwait(false);
@@ -267,7 +267,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
         {
             // Not even read, so the client can safely repeat it elsewhere.
             stream.Abort(QuicAbortDirection.Both, (long)Http3Error.RequestRejected);
-            await IgnoreAsync(stream.DisposeAsync().AsTask()).ConfigureAwait(false);
+            await IgnoreAsync(QuicStreams.CloseAsync(stream)).ConfigureAwait(false);
             Spend(ResetPrice);
             return;
         }
