@@ -184,4 +184,20 @@ public sealed record DirectiveSpec(string Name, string[] Contexts, int MinArgs, 
 
     /// <summary>Whether it may appear more than once in the same block.</summary>
     public bool Repeatable { get; init; }
+
+    /// <summary>
+    /// An nginx directive that tunes something this server does by itself. It is accepted, so that
+    /// existing files work, and a warning says that it changes nothing. Never use this for a
+    /// directive whose absence would change an answer, a limit or who has access.
+    /// </summary>
+    public static DirectiveSpec NotNeeded(string name, string[] contexts, bool flag = false) =>
+        new(name, contexts, 1, flag ? 1 : 64, c =>
+        {
+            if (flag)
+            {
+                _ = c.Flag(0);
+            }
+
+            c.Warn($"\"{name}\" is not needed and changes nothing; the server takes care of this by itself");
+        });
 }

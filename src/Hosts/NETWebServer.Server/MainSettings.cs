@@ -23,6 +23,17 @@ internal sealed class MainSettings : IConfigSettings
 
         // nginx has this in "events". It is also accepted outside, because there is only one process.
         new("worker_connections", [ConfigBinder.Main, Events], 1, 1, SetConnections),
+
+        // Not ignored: the administrator would believe that the server gave up its rights.
+        new("user", [ConfigBinder.Main], 1, 2, c => c.Error("\"user\" is not supported: the server never changes its account; choose the account of the service instead, as the install script does")),
+
+        // One process with many threads needs none of these.
+        DirectiveSpec.NotNeeded("worker_processes", [ConfigBinder.Main]),
+        DirectiveSpec.NotNeeded("worker_cpu_affinity", [ConfigBinder.Main]),
+        DirectiveSpec.NotNeeded("pcre_jit", [ConfigBinder.Main], flag: true),
+        DirectiveSpec.NotNeeded("use", [Events]),
+        DirectiveSpec.NotNeeded("multi_accept", [Events], flag: true),
+        DirectiveSpec.NotNeeded("accept_mutex", [Events], flag: true),
     ];
 
     /// <summary>The name of standard error where a file is expected.</summary>

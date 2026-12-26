@@ -28,6 +28,31 @@ public sealed class ProgramTests : IDisposable
     }
 
     [Fact]
+    public void Accepts_the_tuning_of_a_typical_nginx_file_but_not_its_user()
+    {
+        const string Usual = """
+            worker_processes auto;
+            events { worker_connections 768; multi_accept on; use epoll; }
+            http {
+                sendfile on; tcp_nopush on; tcp_nodelay on; types_hash_max_size 2048; server_names_hash_bucket_size 64;
+                server { listen 127.0.0.1:0; location / { sendfile off; } }
+            }
+            """;
+        Configure(Usual);
+        (int code, _, string error) = ServerProgram.Run("-p", _prefix, "-t");
+        Assert.Equal(0, code);
+        Assert.Contains("\"sendfile\" is not needed", error, StringComparison.Ordinal);
+
+        Configure("user www-data;\n" + Usual);
+        (code, _, error) = ServerProgram.Run("-p", _prefix, "-t");
+        Assert.Equal(1, code);
+        Assert.Contains("never changes its account", error, StringComparison.Ordinal);
+
+        Configure(Usual.Replace("sendfile off", "sendfile maybe", StringComparison.Ordinal));
+        Assert.Equal(1, ServerProgram.Run("-p", _prefix, "-t").ExitCode);
+    }
+
+    [Fact]
     public void Refuses_a_bad_configuration_with_its_position()
     {
         Configure("pid x.pid;\nworker_conections 5;\n");

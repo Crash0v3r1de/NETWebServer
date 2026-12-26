@@ -54,6 +54,7 @@ internal sealed class StreamSettings : IConfigSettings
         new("ssl_preread", Both, 1, 1, c => Of(c).Preread = c.Flag(0)),
         new("preread_timeout", Both, 1, 1, c => Of(c).PrereadTimeout = Timeout(c)),
         new("ssl_alpn", Both, 1, 16, SetAlpn),
+        DirectiveSpec.NotNeeded("tcp_nodelay", Both, flag: true),
         new("proxy_pass", Inside, 1, 1, SetPass),
         new("proxy_timeout", Both, 1, 1, c => Of(c).IdleTimeout = Timeout(c)),
         new("proxy_connect_timeout", Both, 1, 1, c => Of(c).ConnectTimeout = Timeout(c)),
