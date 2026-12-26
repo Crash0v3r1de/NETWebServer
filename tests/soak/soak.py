@@ -8,7 +8,7 @@
   soak.py report WATCH.csv [LOAD.csv]   what changed over time
 
 Only the standard library is needed, and psutil for "watch" on Windows."""
-import argparse, asyncio, base64, collections, csv, hashlib, os, random, re, shutil, socket, ssl, statistics, struct, subprocess, sys, tempfile, time
+import argparse, asyncio, base64, collections, csv, gc, hashlib, os, random, re, shutil, socket, ssl, statistics, struct, subprocess, sys, tempfile, time
 
 FILES = 200
 
@@ -37,6 +37,13 @@ def make_site(root):
         f.write(content("large", 10_000_000))
     with open(f"{root}/index.html", "wb") as f:
         f.write(b"soak")
+
+
+async def tidy():
+    """Broken connections leave cycles that hold whole answers. Python counts objects, not bytes, so on its own it frees them far too late."""
+    while True:
+        await asyncio.sleep(10)
+        gc.collect()
 
 
 # --- HTTP/1.1, just enough for both ends ---
@@ -117,7 +124,7 @@ async def serve(reader, writer):
 async def backend(address, port):
     # Two servers, so that the balancer has a choice.
     servers = [await asyncio.start_server(serve, address, port + i) for i in range(2)]
-    await asyncio.gather(*(s.serve_forever() for s in servers))
+    await asyncio.gather(tidy(), *(s.serve_forever() for s in servers))
 
 
 # --- WebSocket ---
@@ -432,7 +439,7 @@ class Load:
 
     async def run(self):
         o = self.o
-        jobs = [self.normal(i, o.clients / o.rate) for i in range(o.clients)] + [self.websocket() for _ in range(5)] + [self.rude() for _ in range(3)] + [self.idle(), self.write()]
+        jobs = [self.normal(i, o.clients / o.rate) for i in range(o.clients)] + [self.websocket() for _ in range(5)] + [self.rude() for _ in range(3)] + [self.idle(), self.write(), tidy()]
         jobs += [self.curl(f"--http{v}") for v in o.curl.split(",") if v] + ([self.burst()] if o.burst else [])
         tasks = [asyncio.create_task(job) for job in jobs]
         done, _ = await asyncio.wait(tasks, timeout=o.hours * 3600, return_when=asyncio.FIRST_EXCEPTION)
