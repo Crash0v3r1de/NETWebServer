@@ -75,11 +75,55 @@ public sealed class TlsTests : IDisposable
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux uses OpenSSL.");
         await using TestServer server = Start();
-        Assert.True(LowMemory.UseSmallTls());
+        Assert.True(OpenSslSettings.Apply());
         using SslStream stream = await Connect(server, "one.example");
 
         // .NET made the context of this connection, and the option is set in it.
-        Assert.True(LowMemory.SmallTlsContexts > 0);
+        Assert.True(OpenSslSettings.SmallTlsContexts > 0);
+    }
+
+    [Theory]
+    [InlineData(SslProtocols.Tls13, TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256, TlsCipherSuite.TLS_AES_256_GCM_SHA384)]
+    [InlineData(SslProtocols.Tls13, TlsCipherSuite.TLS_AES_128_GCM_SHA256, TlsCipherSuite.TLS_AES_256_GCM_SHA384)]
+    [InlineData(SslProtocols.Tls13, TlsCipherSuite.TLS_AES_256_GCM_SHA384, TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256)]
+    [InlineData(SslProtocols.Tls12, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384)]
+    public async Task The_client_chooses_the_cipher(SslProtocols protocol, TlsCipherSuite first, TlsCipherSuite second)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Windows decides about ciphers for the whole computer.");
+        await using TestServer server = Start();
+        using SslStream stream = await Connect(server, "one.example", o => Offer(o, protocol, first, second));
+        Assert.Equal(first, stream.NegotiatedCipherSuite);
+        Assert.StartsWith("one https on", Body(await Get(stream, "one.example")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_client_that_prefers_an_old_cipher_gets_a_better_one()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Windows decides about ciphers for the whole computer.");
+        await using TestServer server = Start();
+        using SslStream stream = await Connect(server, "one.example", o => Offer(
+            o, SslProtocols.Tls12, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256));
+        Assert.Equal(TlsCipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, stream.NegotiatedCipherSuite);
+    }
+
+    [Theory]
+    [InlineData("1301 1302 1303 C02B C02F C013 009C 002F", true)]
+    [InlineData("1A1A 1301 00FF C02F C013 5600 FAFA", true)]
+    [InlineData("C013 1301", false)]
+    [InlineData("C02B C023 C02F", false)]
+    [InlineData("009C C02F", false)]
+    [InlineData("C013", true)]
+    [InlineData("", true)]
+    public void Only_a_list_with_the_strong_ciphers_first_may_decide(string ciphers, bool isSafe) =>
+        Assert.Equal(isSafe, OpenSslSettings.IsOrderSafe(Convert.FromHexString(ciphers.Replace(" ", "", StringComparison.Ordinal))));
+
+    private static void Offer(SslClientAuthenticationOptions options, SslProtocols protocol, params TlsCipherSuite[] ciphers)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            options.EnabledSslProtocols = protocol;
+            options.CipherSuitesPolicy = new CipherSuitesPolicy(ciphers);
+        }
     }
 
     [Theory]

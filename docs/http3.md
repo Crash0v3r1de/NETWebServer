@@ -74,6 +74,21 @@ These settings of other versions apply too: `client_header_timeout`, `client_bod
 - **Clients behind the UDP ports 1900, 5353 and 11211 get no answer,** because attackers use them for reflection. MsQuic decides that. Browsers use HTTP/2 then.
 - **Priorities are read and not used,** because QUIC in .NET cannot send one stream before another.
 
+## Connections that break when packets are lost
+
+**What happens:** when packets are lost or overtake each other at the start of a connection, some clients end it. Requests on it fail, and the client must send them again. Without loss it did not happen in 815 connections. The 72-hour test saw it once in its first four and a half hours.
+
+**Why:** MsQuic gives a connection new IDs right after the handshake, because its packets then arrive at another processor.
+
+| Client | What it does |
+|---|---|
+| curl with OpenSSL 3.5 (Debian 13) | If the message with the new IDs has to be sent twice, OpenSSL counts them twice and reports `quic protocol error`. RFC 9000 (19.15) says that a repeated message is not an error |
+| curl with ngtcp2 | A late packet still has the old ID. MsQuic answers that it does not know it, and the client reports `ERR_DRAINING` |
+
+**How often:** with 1% of the packets lost and 5% in the wrong order, on a Raspberry Pi with four clients at once, 2 to 5 of 100 connections broke. That is far worse than a usual network.
+
+**What to do:** nothing in the server's configuration changes it, and .NET has no setting for it. Let programs that use HTTP/3 repeat requests that failed, or use HTTP/2 for them. Browsers were not tested with lost packets. With `error_log ... info` the server says why it lost a connection.
+
 ## What protects the server
 
 | Attack | What happens |

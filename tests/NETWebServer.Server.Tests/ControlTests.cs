@@ -178,11 +178,11 @@ public class ControlTests
     [Fact]
     public async Task Quit_lets_a_request_finish_and_stop_does_not_wait()
     {
-        // The second request is delayed for about a second.
+        // The second request is delayed for about three seconds.
         const string Slow = """
             worker_shutdown_timeout 20s;
             http {
-                limit_req_zone $server_port zone=one:1m rate=1r/s;
+                limit_req_zone $server_port zone=one:1m rate=20r/m;
                 server { listen 127.0.0.1:0; location / { root PREFIX; limit_req zone=one burst=5; } }
             }
             """;

@@ -3,7 +3,7 @@
 TLS on top of a `Transport`, using `SslStream`: Schannel on Windows and OpenSSL on Linux. `QuicServer` accepts QUIC connections, using `System.Net.Quic` and MsQuic. No cryptographic algorithm is written here.
 
 - **Input trusted:** none. A failed handshake costs one connection and one log line.
-- **Limits enforced:** the number of handshakes at the same time. When it is reached, the oldest unfinished one is ended, so clients that never finish cannot keep others out. TLS memory is charged to the memory budget. On Linux, OpenSSL frees its buffers while a connection waits (`LowMemory` in `NETWebServer.Platform`).
+- **Limits enforced:** the number of handshakes at the same time. When it is reached, the oldest unfinished one is ended, so clients that never finish cannot keep others out. TLS memory is charged to the memory budget. On Linux, OpenSSL frees its buffers while a connection waits (`OpenSslSettings` in `NETWebServer.Platform`).
 - **Only TLS 1.2 and 1.3.** Renegotiation is off. Schannel offers TLS 1.3 from Windows 11 and Server 2022 on.
 - **Client certificates belong to the server that asked for them.** The HTTP layer answers 421 when a request names a server with other rules, and sessions are not resumed when certificates are asked for.
 - **Nothing is downloaded** to check a certificate, because a client could choose the address.

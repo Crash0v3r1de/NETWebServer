@@ -33,7 +33,9 @@ This processor has no instructions for AES, so ChaCha20 is about ten times as fa
 | AES-128-GCM | 463 | 525 | 4,337 µs | 3,816 µs |
 | ChaCha20-Poly1305 | 1,040 | 1,504 | 1,935 µs | 1,326 µs |
 
-**Our server does not use this yet.** It takes AES-256 whenever the client offers it, even if the client prefers ChaCha20. nginx takes what the client prefers.
+**The client's order decides,** as with nginx. Before this comparison our server took AES-256 whenever the client offered it. A client that prefers ChaCha20 now gets about 1,050 requests with 100 KB per second instead of 374. For 1 KB it is 5,650 instead of 5,200, because there the cipher is a small part of the work. The first table is from before the change.
+
+HTTP/3 still takes AES-256 first, which MsQuic decides.
 
 ## Access logs on a slow disk
 

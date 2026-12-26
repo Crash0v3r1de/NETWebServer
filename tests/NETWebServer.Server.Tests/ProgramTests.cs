@@ -34,7 +34,7 @@ public sealed class ProgramTests : IDisposable
             worker_processes auto;
             events { worker_connections 768; multi_accept on; use epoll; }
             http {
-                sendfile on; tcp_nopush on; tcp_nodelay on; types_hash_max_size 2048; server_names_hash_bucket_size 64;
+                sendfile on; tcp_nopush on; tcp_nodelay on; ssl_prefer_server_ciphers on; types_hash_max_size 2048; server_names_hash_bucket_size 64;
                 server { listen 127.0.0.1:0; location / { sendfile off; } }
             }
             """;

@@ -20,6 +20,8 @@ Mixed traffic for three days, while the configuration is reloaded every ten minu
 
 Two kinds of errors come from Windows and not from the server, because all clients share one address: new connections that get no answer, and 503 during the minute of full speed through the proxy. [Ports and waiting times](../../docs/windows-ports.md) explains both.
 
+An HTTP/3 connection that breaks with `quic protocol error` comes from curl and lost packets. [HTTP/3](../../docs/http3.md#connections-that-break-when-packets-are-lost) explains it.
+
 ## Running it
 
 Run it only on machines for tests. The clients need Python 3.11, `h2load`, and a `curl` with HTTP/3 for `--curl 2,3`.

@@ -196,6 +196,7 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
             }
             catch (Exception e) when (IsNetworkError(e) || _isShut)
             {
+                LogLoss(e as QuicException);
                 return;
             }
 
@@ -213,6 +214,22 @@ internal sealed class Http3Connection : Connection, ITimeoutHandler
                 await OnRequestAsync(stream).ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>Says why a connection ended if it was not the usual end. The access log shows only requests that were cut off.</summary>
+    private void LogLoss(QuicException? error)
+    {
+        // Some clients end a connection in the way of QUIC and not of HTTP/3. For that .NET has only a text.
+        if (error is null || IsGone || !Endpoint.Log.IsEnabled(LogLevel.Info)
+            || error.ApplicationErrorCode is 0 or (long)Http3Error.None
+            || error.Message.Contains("QUIC_STATUS_SUCCESS", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        long? code = error.ApplicationErrorCode ?? error.TransportErrorCode;
+        string number = code is { } value ? $", code 0x{value:x}" : "";
+        Endpoint.Log.Write(LogLevel.Info, LogEvent.RequestRejected, $"client {_client.Client}: the HTTP/3 connection was lost: {error.Message} ({error.QuicError}{number})");
     }
 
     // --- Requests ---

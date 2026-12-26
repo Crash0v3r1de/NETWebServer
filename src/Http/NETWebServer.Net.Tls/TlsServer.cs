@@ -105,7 +105,7 @@ public sealed class TlsServer : IDisposable
     public static TlsServer Create(TlsServerSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        LowMemory.UseSmallTls();
+        OpenSslSettings.Apply();
         var server = new TlsServer(settings);
         try
         {

@@ -21,11 +21,12 @@ This is one of the two projects allowed to use P/Invoke and `unsafe`. Each entry
 | `CreateFileW`, `GetSecurityInfo`, `PeekNamedPipe`, `LocalFree` | Windows | Connect to a pipe of another account so that it cannot act as this one, and check who owns it (`LocalPipe`) |
 | `OpenSCManagerW`, `OpenServiceW`, `QueryServiceConfigW`, `QueryServiceConfig2W`, `CloseServiceHandle` | Windows | Read how the service of a PHP pool is set up (`ServiceAccount`); .NET has this only in a package |
 | `statx` | Linux | The owner and group of a key file (`OtherAccount`), which .NET does not tell |
-| `SSL_CTX_ctrl`, `CRYPTO_get_ex_new_index` (OpenSSL) | Linux | Idle TLS connections release their buffers, about 33 KB each (`LowMemory`); .NET has no setting for it |
+| `SSL_CTX_ctrl`, `CRYPTO_get_ex_new_index` (OpenSSL) | Linux | Idle TLS connections release their buffers, about 33 KB each (`OpenSslSettings`); .NET has no setting for it |
+| `SSL_CTX_set_client_hello_cb`, `SSL_client_hello_get0_ciphers`, `SSL_clear_options` (OpenSSL) | Linux | The client's order decides about the cipher (`OpenSslSettings`); the setting in .NET would end the use of earlier sessions |
 | `malloc_trim` | Linux | Give memory back after many connections have ended (`LowMemory`) |
 | `RegisterEventSourceW`, `ReportEventW`, `DeregisterEventSource` | Windows | Report why a service could not start, before its own log is open |
 
 `AllowUnsafeBlocks` is on for the code that `LibraryImport` generates. There is hand-written unsafe code in two places:
 
 - `PromptWork`: .NET takes work with the rank of finished network operations only through a pointer to a `NativeOverlapped`, which it makes and frees itself.
-- `LowMemory`: the two OpenSSL functions are called through pointers, because they must come from the copy of OpenSSL that .NET has loaded. OpenSSL calls back into one function that only sets the option.
+- `OpenSslSettings`: the OpenSSL functions are called through pointers, because they must come from the copy of OpenSSL that .NET has loaded. OpenSSL calls back into two functions. One sets options on a new context. The other reads the client's list of ciphers, which OpenSSL has checked and keeps until the function returns, and clears one option.

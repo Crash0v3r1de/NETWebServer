@@ -135,6 +135,12 @@ Replace the files and reload. `netwebserver -t` checks them first. If a file is 
 
 **On Windows**, if you only add or change the chain of a certificate that is in use, restart the server. Windows keeps the first chain until then, and the error log says so. A renewed certificate needs only a reload.
 
+## Ciphers
+
+**On Linux, the client's order decides,** as in nginx. Phones and small computers without instructions for AES ask for ChaCha20, which is several times as fast for them and needs TLS 1.3 here. The server offers only ciphers with forward secrecy. A client that lists an old CBC cipher before a better one gets the server's order instead. `ssl_prefer_server_ciphers` is accepted; `on` gives a warning and changes nothing.
+
+**HTTP/3** is different: MsQuic decides there, and prefers AES-256.
+
 ## Old ciphers on Windows
 
 Windows chooses the ciphers for all programs together, so `ssl_ciphers` cannot do it here. With an RSA certificate, Server 2019 and 2022 still offer old ones for TLS 1.2: `TLS_RSA_*` has no forward secrecy (who steals the key later can read recorded traffic), and `*_CBC_*` is out of date. Current browsers do not need them. On Linux the server does not offer `TLS_RSA_*` at all.

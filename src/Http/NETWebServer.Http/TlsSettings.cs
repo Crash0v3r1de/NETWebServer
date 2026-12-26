@@ -31,6 +31,7 @@ public sealed class TlsSettings : IConfigSettings
         new("ssl_trusted_certificate", contexts, 1, 1, c => Of(c)._trusted = c.Document.ResolveConfigPath(c.Arg(0))),
         new("ssl_verify_depth", contexts, 1, 1, c => Of(c)._depth = (int)c.Number(0, 1, 10)),
         new("ssl_session_tickets", contexts, 1, 1, c => Of(c)._resume = c.Flag(0)),
+        new("ssl_prefer_server_ciphers", contexts, 1, 1, ReadCipherOrder),
         new("ssl_reject_handshake", contexts, 1, 1, c => Of(c)._reject = c.Flag(0)),
     ];
 
@@ -160,6 +161,20 @@ public sealed class TlsSettings : IConfigSettings
         root.Get<KeyFiles>().Add(path);
 
         return path;
+    }
+
+    /// <summary>The client's order always decides. "on" was for the time when servers still offered weak ciphers.</summary>
+    private static void ReadCipherOrder(DirectiveContext context)
+    {
+        bool isOn = context.Flag(0);
+        if (OperatingSystem.IsWindows())
+        {
+            context.Warn("\"ssl_prefer_server_ciphers\" has no effect; Windows decides about ciphers for the whole computer");
+        }
+        else if (isOn)
+        {
+            context.Warn("\"ssl_prefer_server_ciphers on\" has no effect; the client chooses among strong ciphers, which is faster for phones");
+        }
     }
 
     private static void SetProtocols(DirectiveContext context) => Of(context)._protocols = ReadProtocols(context);

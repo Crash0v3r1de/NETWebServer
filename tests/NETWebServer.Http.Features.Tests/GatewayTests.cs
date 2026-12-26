@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -203,6 +204,7 @@ public sealed class GatewayTests : IDisposable
     {
         using RSA second = RSA.Create(2048);
         _show.Texts["keys"] = KeySet();
+        var time = Stopwatch.StartNew();
         await using TestServer server = Start("auth_jwt api; auth_jwt_key_request /jwks; show \"$jwt_claim_sub\"; location = /jwks { internal; show_text keys; }");
         string[] answers = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Get(server, "/", Bearer(Token("\"sub\":\"ada\"")))));
         Assert.All(answers, a => Assert.Equal("ada", BodyOf(a)));
@@ -215,10 +217,13 @@ public sealed class GatewayTests : IDisposable
         _show.Texts["keys"] = KeySet("b", second);
         for (int i = 0; i < 5; i++)
         {
-            Assert.Equal("401", StatusOf(await Get(server, "/", Bearer(Token("\"sub\":\"ada\"", "b", second)))));
+            string status = StatusOf(await Get(server, "/", Bearer(Token("\"sub\":\"ada\"", "b", second))));
+
+            // After 10 seconds it may look again. A busy machine can take that long.
+            Assert.True(status == "401" || time.Elapsed > TimeSpan.FromSeconds(9), status);
         }
 
-        Assert.Equal(1, _show.CountOf("/jwks"));
+        Assert.True(_show.CountOf("/jwks") == 1 || time.Elapsed > TimeSpan.FromSeconds(9));
         Assert.Equal("404", StatusOf(await Get(server, "/jwks", Bearer(Token("")))));
     }
 

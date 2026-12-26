@@ -53,7 +53,7 @@ public sealed class TlsClient : IDisposable
     public static TlsClient Create(TlsClientSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        LowMemory.UseSmallTls();
+        OpenSslSettings.Apply();
         var client = new TlsClient(settings);
         try
         {
