@@ -202,6 +202,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: packages
@@ -210,6 +211,8 @@ jobs:
         run: |
           cd packages
           sha256sum netwebserver* | tee SHA256SUMS
-          options=(--verify-tag --generate-notes --title "NETWebServer $VERSION")
+          options=(--verify-tag --title "NETWebServer $VERSION")
+          notes="$GITHUB_WORKSPACE/docs/releases/v$VERSION.md"
+          if [[ -f $notes ]]; then options+=(--notes-file "$notes"); else options+=(--generate-notes); fi
           if [[ $VERSION == *-* ]]; then options+=(--prerelease); fi
           gh release create "v$VERSION" "${options[@]}" netwebserver* SHA256SUMS

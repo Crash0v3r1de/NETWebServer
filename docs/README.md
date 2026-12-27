@@ -47,6 +47,7 @@
 | | |
 |---|---|
 | [Architecture](architecture.md) | Layers, the way of a request, rules |
+| [Version 0.1.0](releases/v0.1.0.md) | What works in the first release |
 | [Contributing](../CONTRIBUTING.md) | Build, test, add something |
 | [Licence](../LICENSE) | Apache License 2.0. [NOTICE](../NOTICE) must be passed on with it |
 | [Security tests](security-tests.md) | What scans and random traffic found |

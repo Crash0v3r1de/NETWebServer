@@ -80,6 +80,7 @@ git push origin v0.2.0
 
 - **The tag decides the version.** With a hyphen, as in `v0.2.0-rc.1`, it becomes a pre-release. Set `<Version>` in `Directory.Build.props` to the same number, for builds without a tag.
 - **[The workflow](.github/workflows/release.yml)** runs the tests, builds for each system, installs every package and asks the server for a page. If any of it fails, nothing is published.
+- **What is new** goes to `docs/releases/v0.2.0.md` before the tag, with full addresses in links. Without this file GitHub lists the commits.
 - **To try it without a release,** choose "Run workflow" on the Actions page. The packages are at the end of the page of the run.
 
 | System | Files |
