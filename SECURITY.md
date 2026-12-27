@@ -17,7 +17,7 @@ This is a small project, so there is no promised time for an answer and no rewar
 
 ## Versions
 
-Only the newest state of `main` gets fixes. There are no releases yet.
+Only the newest release and the newest state of `main` get fixes.
 
 ## What counts
 

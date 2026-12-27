@@ -1,12 +1,12 @@
 # Getting started
 
-From the source code to a running site. There are no ready-made downloads yet.
+From nothing to a running site. If the releases page on GitHub has a package for your system, install it as [tools](../tools/README.md#packages) describes and go on with [your first site](#5-your-first-site). Otherwise build it, which takes a few minutes.
 
 ## 1. What you need
 
 | | Windows | Linux |
 |---|---|---|
-| To run it | Windows 10 version 1809, Server 2019 or later, x64 | x64 or arm64, OpenSSL 3, systemd for the service |
+| To run it | Windows 10 version 1809, Server 2019 or later, x64 or x86 | x64 or arm64, OpenSSL 3, systemd for the service |
 | To build it | .NET SDK 10, and the C++ build tools of Visual Studio | .NET SDK 10, `clang`, and the headers of zlib |
 
 ```bash
@@ -79,7 +79,7 @@ sudo tools/linux/install.sh --start
 .\tools\windows\install.ps1 -Start -FirewallPorts 80,443
 ```
 
-The server gets an account of its own that can read only what it needs. Packages (`.deb`, `.rpm`, zip) can be made too, see [tools](../tools/README.md#packages).
+The server gets an account of its own that can read only what it needs. Packages (`.deb`, `.rpm`, zip, and an installer for Windows) can be made too, see [tools](../tools/README.md#packages).
 
 | | Linux | Windows |
 |---|---|---|

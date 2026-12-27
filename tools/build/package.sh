@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Makes a .deb and an .rpm from the published programs.
+# Makes a .deb, an .rpm and a .zip from the published programs.
 #
-#   tools/build/package.sh [deb] [rpm]
+#   tools/build/package.sh [--version 1.2.3] [deb] [rpm] [zip]
 #
 # Without a name it makes what this system has the tool for: dpkg-deb or rpmbuild.
-# Run tools/build/publish.sh first. The packages go to artifacts/packages.
+# Run tools/build/publish.sh with the same version first; the default is the one in
+# Directory.Build.props. The packages go to artifacts/packages. The .zip has install.sh, for systems
+# without either package format.
 #
 # The programs need at least the C library of the system that they were built on, so build on the
 # oldest one that you support.
@@ -14,6 +16,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 linux="$root/tools/linux"
 arch="$([[ "$(uname -m)" == aarch64 ]] && echo arm64 || echo x64)"
 version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$root/Directory.Build.props")"
+if [[ "${1:-}" == --version ]]; then version="${2:?--version needs a number}"; shift 2; fi
+# 1.2.3-rc.1 comes before 1.2.3 only if it is written like this.
+tilde='~'
+package_version="${version/-/$tilde}"
 out="$root/artifacts/packages"
 libexec=/usr/libexec/netwebserver
 
@@ -84,7 +90,7 @@ make_deb() {
     libc="$(LC_ALL=C grep -aoh 'GLIBC_2\.[0-9]*' "$stage$libexec"/netwebserver* | sort -uV | tail -n 1)"
     cat >"$tree/DEBIAN/control" <<END
 Package: netwebserver
-Version: $version
+Version: $package_version
 Architecture: $([[ $arch == x64 ]] && echo amd64 || echo arm64)
 Maintainer: The NETWebServer project
 Section: httpd
@@ -130,16 +136,32 @@ reload_units
 if [ "$1" -gt 1 ]; then restart_after_update; else echo "Start it with: systemctl enable --now netwebserver"; fi' rpm
     script "$work/scripts/preun" 'if [ "$1" -eq 0 ]; then refuse_with_pools; stop_service; fi' rpm
     script "$work/scripts/postun" 'reload_units' rpm
-    rpmbuild -bb --quiet --define "_topdir $work/rpmbuild" --define "_rpmdir $out" --define "_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" \
-        --define "nws_version $version" --define "nws_stage $tree" --define "nws_scripts $work/scripts" \
+    rpmbuild -bb --quiet --define "_topdir $work/rpmbuild" --define "_rpmdir $out" --define "_rpmfilename %%{NAME}-$version-%%{RELEASE}.%%{ARCH}.rpm" \
+        --define "nws_version $package_version" --define "nws_stage $tree" --define "nws_scripts $work/scripts" \
         --define "use_source_date_epoch_as_buildtime 1" --define "clamp_mtime_to_source_date_epoch 1" "$linux/package/netwebserver.spec"
     echo "$out/netwebserver-$version-1.$(uname -m).rpm"
+}
+
+make_zip() {
+    local name="netwebserver-$version-linux-$arch" tree
+    tree="$work/zip/$name"
+    install -d "$tree/bin" "$tree/docs"
+    cp "$stage$libexec"/netwebserver* "$tree/bin"
+    find "$linux" -maxdepth 1 -type f -exec cp {} "$tree" \;
+    cp -r "$stage$doc"/. "$tree/docs"
+    mv "$tree"/docs/{LICENSE,NOTICE,THIRD-PARTY-NOTICES.txt} "$tree"
+    chmod 0755 "$tree"/bin/* "$tree"/*.sh
+    find "$tree" -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
+    rm -f "$out/$name.zip"
+    (cd "$work/zip" && find "$name" | LC_ALL=C sort | zip -X -q "$out/$name.zip" -@)
+    echo "$out/$name.zip"
 }
 
 for format in "${formats[@]}"; do
     case "$format" in
         deb) make_deb ;;
         rpm) make_rpm ;;
+        zip) make_zip ;;
         *) echo "unknown format: $format" >&2; exit 2 ;;
     esac
 done

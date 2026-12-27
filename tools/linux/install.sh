@@ -20,6 +20,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 arch="$([[ "$(uname -m)" == aarch64 ]] && echo arm64 || echo x64)"
 program="$root/artifacts/linux/publish/NETWebServer.Server/release_linux-$arch/netwebserver"
+# The archive that tools/build/package.sh makes has the programs next to this script.
+[[ ! -x "$here/bin/netwebserver" ]] || program="$here/bin/netwebserver"
 start=no
 dry=no
 

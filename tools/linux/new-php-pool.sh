@@ -33,6 +33,8 @@ workers=8 max_requests=500 memory_limit=256
 writable=()
 code=no start=yes dry=no
 program="$root/artifacts/linux/publish/NETWebServer.PhpHost/release_linux-$arch/netwebserver-php-host"
+# The archive that tools/build/package.sh makes has the programs next to this script.
+[[ ! -x "$here/bin/netwebserver-php-host" ]] || program="$here/bin/netwebserver-php-host"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

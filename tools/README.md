@@ -25,12 +25,18 @@ Publish first: `tools/build/publish.sh`, or `tools\build\publish.ps1` on Windows
 |---|---|---|
 | Debian, Ubuntu | `tools/build/package.sh deb` | `apt install ./netwebserver_0.1.0_amd64.deb` |
 | Fedora and relatives | `tools/build/package.sh rpm` (needs `rpm-build`) | `dnf install ./netwebserver-0.1.0-1.x86_64.rpm` |
-| Windows | `tools\build\package.ps1` | Unpack the zip, then `install.ps1 -Start` as administrator |
+| Linux without these | `tools/build/package.sh zip` (needs `zip`) | Unpack it, then `sudo ./install.sh --start` |
+| Windows, installer | `tools\build\package.ps1 -Installer` (needs [NSIS](https://nsis.sourceforge.io)) | Start `netwebserver-0.1.0-win-x64-setup.exe` |
+| Windows, zip | `tools\build\package.ps1` | Unpack it, then `install.ps1 -Start` as administrator |
 
 They contain what `publish` made with the licence and notices, and go to `artifacts/packages`. They are not signed.
 
-- **Same accounts and permissions as below.** Only the program is elsewhere on Linux: in `/usr/libexec/netwebserver`, with a link in `/usr/bin`. The scripts for PHP pools are in `/usr/libexec/netwebserver/tools`.
-- **The service is not started by the installation:** `systemctl enable --now netwebserver`.
+[A workflow on GitHub](../CONTRIBUTING.md#a-release) makes all of them for a new version.
+
+- **32-bit Windows:** `-Runtime win-x86` for `publish.ps1` and `package.ps1`. A 32-bit program can use only 2 to 4 GB of memory, so choose x64 where possible. .NET does not exist for 32-bit Linux.
+- **The Windows installer** runs `install.ps1`, so the result is the same. Without windows, as administrator: `setup.exe /S`, with `/START=0` to not start the service, and `/FIREWALL=1` and `/HTTP3=1` to open ports. To remove it: `uninstall.exe /S`, with `/REMOVEDATA=1` to delete configuration and logs too.
+- **Same accounts and permissions as below.** Only with `.deb` and `.rpm` the program is elsewhere: in `/usr/libexec/netwebserver`, with a link in `/usr/bin`. The scripts for PHP pools are in `/usr/libexec/netwebserver/tools`.
+- **The Linux packages do not start the service:** `systemctl enable --now netwebserver`.
 - **An update restarts the server if it runs,** after checking that the new version accepts the configuration. If not, the old one keeps running. Your changes to the configuration are kept.
 - **Removing** keeps configuration, logs and web pages. `apt purge` deletes the first two and the account. PHP pools must be removed first.
 - **HTTP/3 on Linux** needs `libmsquic`, which the packages recommend but do not require. It comes from Microsoft's package source, which `docs/http3.md` explains.

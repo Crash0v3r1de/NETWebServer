@@ -69,6 +69,26 @@ It needs a `README.md`, a row in `Directory.Build.targets` and an entry in `NETW
 
 Tests have lock files. After changing a package run `dotnet restore NETWebServer.slnx --force-evaluate` and add the changed `packages.lock.json`.
 
+## A release
+
+Pushing a tag with a version builds, tries and publishes everything:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- **The tag decides the version.** With a hyphen, as in `v0.2.0-rc.1`, it becomes a pre-release. Set `<Version>` in `Directory.Build.props` to the same number, for builds without a tag.
+- **[The workflow](.github/workflows/release.yml)** runs the tests, builds for each system, installs every package and asks the server for a page. If any of it fails, nothing is published.
+- **To try it without a release,** choose "Run workflow" on the Actions page. The packages are at the end of the page of the run.
+
+| System | Files |
+|---|---|
+| Windows x64, x86 | Installer, zip |
+| Linux x64, arm64 | `.deb`, `.rpm` for `dnf` and `yum`, zip |
+
+`SHA256SUMS` has the hashes. The files are not signed, so Windows warns about the installer.
+
 ## Style
 
 `.editorconfig` has the rules for formatting. Comments say why, not what. Texts for users, in messages and documentation, are short and use plain words.

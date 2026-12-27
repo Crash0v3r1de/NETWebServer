@@ -1,0 +1,206 @@
+# Builds the packages for a version, tries them, and publishes them as a release on GitHub.
+#
+#   git tag v0.2.0
+#   git push origin v0.2.0
+#
+# The tag decides the version. One with a hyphen, such as v0.2.0-rc.1, becomes a pre-release.
+# "Run workflow" on the Actions page does everything except the release; the packages are then at
+# the end of the page of the run.
+#
+# There is no 32-bit Linux: .NET does not exist for it.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, without "v". Nothing is released
+        default: 0.0.0-test
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+# Actions are named by commit, because a tag can be moved to other code later.
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - id: read
+        env:
+          GIVEN: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.version) }}
+        run: |
+          if [[ ! $GIVEN =~ ^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::$GIVEN is not a version such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          echo "version=${GIVEN#v}" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - if: runner.os == 'Linux'
+        run: tools/build/build.sh --quick
+      - if: runner.os == 'Windows'
+        run: .\tools\build\build.ps1 -Quick
+
+  windows:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    # This image has NSIS. The newer one does not.
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Publish
+        run: .\tools\build\publish.ps1 -Runtime "win-$env:ARCH" -Version $env:VERSION
+      - name: Test the published program
+        run: |
+          $env:NWS_TEST_PROGRAM = "$PWD\artifacts\windows\publish\NETWebServer.Server\release_win-$env:ARCH\netwebserver.exe"
+          dotnet test --project tests/NETWebServer.Server.Tests -c Release
+      - name: Package
+        run: .\tools\build\package.ps1 -Runtime "win-$env:ARCH" -Version $env:VERSION -Installer
+      - name: Install, ask for a page, remove
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Something on the image may use port 80.
+          Stop-Service W3SVC -ErrorAction SilentlyContinue
+          $setup = "$PWD\artifacts\packages\netwebserver-$env:VERSION-win-$env:ARCH-setup.exe"
+          $code = (Start-Process $setup '/S' -Wait -PassThru).ExitCode
+          if ($code -ne 0) { throw "The installer ended with $code" }
+          $page = (Invoke-WebRequest http://127.0.0.1/ -UseBasicParsing -TimeoutSec 20).Content
+          if ($page -notmatch 'It works') { throw "Unexpected page: $page" }
+          & "$env:ProgramFiles\NETWebServer\netwebserver.exe" -v
+          # With _?= it does not continue in a copy of itself, so that the end can be waited for.
+          $code = (Start-Process "$env:ProgramFiles\NETWebServer\uninstall.exe" "/S _?=$env:ProgramFiles\NETWebServer" -Wait -PassThru).ExitCode
+          if ($code -ne 0) { throw "The removal ended with $code" }
+          if (Get-Service NETWebServer -ErrorAction SilentlyContinue) { throw 'The service is still there' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.arch }}
+          path: artifacts/packages/netwebserver-*
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # The programs need at least the C library of the system they are built on. This one is old, so
+    # they run on Red Hat 9, Debian 12, Ubuntu 22.04 and everything later.
+    container: almalinux:9
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Tools
+        run: |
+          dnf -q -y install epel-release
+          dnf -q -y install clang zlib-devel git tar gzip zip findutils libicu rpm-build dpkg systemd-rpm-macros
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Publish
+        run: |
+          # The files belong to another account than the one in the container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          tools/build/publish.sh --version "$VERSION"
+      - name: Package
+        run: tools/build/package.sh --version "$VERSION" deb rpm zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: artifacts/packages/netwebserver*
+          if-no-files-found: error
+
+  # Installs each package on systems that it is made for, and asks for a page.
+  try-linux:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        image: ['debian:12', 'debian:13', 'ubuntu:22.04', 'ubuntu:24.04', 'almalinux:9', 'almalinux:10', 'fedora:latest']
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: packages
+      - env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD/packages:/packages:ro" -v "$PWD/tools/build:/build:ro" "$IMAGE" bash /build/try-package.sh /packages
+
+  release:
+    if: github.event_name == 'push'
+    needs: [version, test, windows, try-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Release
+        run: |
+          cd packages
+          sha256sum netwebserver* | tee SHA256SUMS
+          options=(--verify-tag --generate-notes --title "NETWebServer $VERSION")
+          if [[ $VERSION == *-* ]]; then options+=(--prerelease); fi
+          gh release create "v$VERSION" "${options[@]}" netwebserver* SHA256SUMS
