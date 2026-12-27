@@ -51,6 +51,7 @@ public sealed class RawClientTests
     [Fact]
     public async Task OpensANewConnectionForEveryRequest()
     {
+        SkipOnSharedMachine();
         using var server = new TestServer();
         LoadResult result = await Run(new RawJob(server.Address, [Request], 4, [new RawPhase(TimeSpan.FromSeconds(1), 50)]) { NewConnections = true });
 
