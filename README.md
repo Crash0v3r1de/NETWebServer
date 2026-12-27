@@ -49,7 +49,7 @@ Speed comes after these. nginx on Linux is faster: with small files it needs abo
 
 | | |
 |---|---|
-| Windows | 10 (version 1809), Server 2019 and later, x64. TLS 1.3 and HTTP/3 need Windows 11 or Server 2022 |
+| Windows | 10 (version 1809), Server 2019 and later, x64. TLS 1.3 and HTTP/3 need Windows 11 or Server 2022 (or later) |
 | Linux | x64 and arm64 with OpenSSL 3. Tested on Ubuntu, Debian and Fedora |
 
 ## Try it
@@ -77,4 +77,12 @@ curl http://localhost/
 
 ## Licence
 
-None has been chosen yet. Until then, all rights are reserved: you may read the code here, but there is no permission to use, change or pass it on.
+[Apache License 2.0](LICENSE). You may use, change, share and sell NETWebServer, also as part of your own product. If you pass it on, changed or not:
+
+- include the [LICENSE](LICENSE),
+- keep the copyright notices and the text of [NOTICE](NOTICE), which names this project,
+- say in the files you changed that you changed them.
+
+There is no warranty. The licence gives no right to use the name of the project as your own. Software by others in the finished programs is in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+Copyright 2026 Crash0v3r1de and the NETWebServer contributors.

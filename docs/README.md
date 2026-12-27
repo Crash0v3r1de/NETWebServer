@@ -48,6 +48,7 @@
 |---|---|
 | [Architecture](architecture.md) | Layers, the way of a request, rules |
 | [Contributing](../CONTRIBUTING.md) | Build, test, add something |
+| [Licence](../LICENSE) | Apache License 2.0. [NOTICE](../NOTICE) must be passed on with it |
 | [Security tests](security-tests.md) | What scans and random traffic found |
 | [Benchmarks](benchmarks/README.md) | Next to nginx: [files](benchmarks/static-files.md), [TLS and QUIC](benchmarks/encrypted-connections.md), [gRPC](benchmarks/grpc.md), [arm64](benchmarks/arm64.md) |
 | [Spikes](spikes/01-aot-linux.md) | Short experiments that decided something |

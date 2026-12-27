@@ -27,11 +27,17 @@ foreach ($file in "NETWebServer.Server\release_$Runtime\netwebserver.exe", "NETW
     Copy-Item -LiteralPath "$publish\$file" -Destination "$stage\bin"
 }
 Copy-Item -Path "$root\tools\windows\*" -Destination $stage
+Copy-Item -LiteralPath "$root\LICENSE", "$root\NOTICE", "$root\THIRD-PARTY-NOTICES.txt" -Destination $stage
 Copy-Item -Path "$root\docs\*.md" -Destination "$stage\docs"
 
 # The .NET runtime is part of the programs, and its licence asks for these.
-$dotnet = Split-Path (Get-Command dotnet).Source
-Copy-Item -LiteralPath "$dotnet\LICENSE.txt", "$dotnet\ThirdPartyNotices.txt" -Destination "$stage\docs\dotnet"
+# The licence next to dotnet.exe is the one of the installer, so they come from the package that was built in.
+$packages = ((dotnet nuget locals global-packages --list) -replace '^global-packages: ', '').Trim()
+$quic = (Get-FileHash -LiteralPath "$stage\bin\msquic.dll").Hash
+$pack = Get-ChildItem -Directory "$packages\microsoft.netcore.app.runtime.nativeaot.$Runtime" |
+    Where-Object { (Get-FileHash -LiteralPath "$($_.FullName)\runtimes\$Runtime\native\msquic.dll").Hash -eq $quic } | Select-Object -First 1
+if (-not $pack) { throw 'The package of the .NET runtime that was built in was not found.' }
+Copy-Item -LiteralPath "$($pack.FullName)\LICENSE.TXT", "$($pack.FullName)\THIRD-PARTY-NOTICES.TXT" -Destination "$stage\docs\dotnet"
 
 $archive = "$stage.zip"
 if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }

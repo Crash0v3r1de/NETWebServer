@@ -3,7 +3,7 @@ Name:           netwebserver
 Version:        %{nws_version}
 Release:        1
 Summary:        Web server, load balancer, reverse proxy, API gateway and content cache
-License:        LicenseRef-Not-Decided
+License:        Apache-2.0 AND MIT
 Requires:       openssl-libs, shadow-utils, util-linux, systemd
 Recommends:     libmsquic
 # The program is finished native code, and its symbols are kept apart by the build.

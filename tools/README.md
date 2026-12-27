@@ -27,7 +27,7 @@ Publish first: `tools/build/publish.sh`, or `tools\build\publish.ps1` on Windows
 | Fedora and relatives | `tools/build/package.sh rpm` (needs `rpm-build`) | `dnf install ./netwebserver-0.1.0-1.x86_64.rpm` |
 | Windows | `tools\build\package.ps1` | Unpack the zip, then `install.ps1 -Start` as administrator |
 
-They contain what `publish` made, and go to `artifacts/packages`. They are not signed.
+They contain what `publish` made with the licence and notices, and go to `artifacts/packages`. They are not signed.
 
 - **Same accounts and permissions as below.** Only the program is elsewhere on Linux: in `/usr/libexec/netwebserver`, with a link in `/usr/bin`. The scripts for PHP pools are in `/usr/libexec/netwebserver/tools`.
 - **The service is not started by the installation:** `systemctl enable --now netwebserver`.

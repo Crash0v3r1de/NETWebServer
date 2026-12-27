@@ -2,7 +2,7 @@
 
 For everybody who wants to build, test or change NETWebServer.
 
-> No licence has been chosen yet, so contributions cannot be accepted for now. Reports of mistakes are welcome.
+NETWebServer is under the [Apache License 2.0](LICENSE). What you contribute is under the same licence, as its section 5 says, and you keep your copyright. Contribute only what you have written yourself or may pass on under it, and name the source of anything by others.
 
 ## Build and test
 

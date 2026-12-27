@@ -17,6 +17,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Version>0.1.0</Version>
     <Product>NETWebServer</Product>
+    <Copyright>Copyright 2026 Crash0v3r1de and the NETWebServer contributors. Apache License 2.0</Copyright>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

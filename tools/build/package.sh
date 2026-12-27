@@ -62,6 +62,7 @@ for notice in LICENSE.txt ThirdPartyNotices.txt; do
     [[ -f $runtime/$notice ]] || { echo "There is no $runtime/$notice." >&2; exit 1; }
     put 0644 "$runtime/$notice" "$doc/dotnet/$notice"
 done
+for notice in LICENSE NOTICE THIRD-PARTY-NOTICES.txt; do put 0644 "$root/$notice" "$doc/$notice"; done
 for page in "$root"/docs/*.md; do put 0644 "$page" "$doc/$(basename "$page")"; done
 
 script() { { [[ $3 == rpm ]] || printf '#!/bin/sh\nset -e\n'; cat "$linux/package/common.sh"; echo "$2"; } >"$1"; }
@@ -75,6 +76,9 @@ make_deb() {
     name="netwebserver_${version}_$([[ $arch == x64 ]] && echo amd64 || echo arm64).deb"
     cp -a "$stage" "$tree"
     install -d "$tree/DEBIAN"
+    # Debian looks for the licence under this name.
+    { cat "$root/NOTICE"; echo; echo "License: Apache-2.0. The text is in LICENSE in this folder."; echo; cat "$root/THIRD-PARTY-NOTICES.txt"; } >"$tree$doc/copyright"
+    chmod 0644 "$tree$doc/copyright"
     echo /etc/netwebserver/netwebserver.conf >"$tree/DEBIAN/conffiles"
     local libc
     libc="$(LC_ALL=C grep -aoh 'GLIBC_2\.[0-9]*' "$stage$libexec"/netwebserver* | sort -uV | tail -n 1)"
