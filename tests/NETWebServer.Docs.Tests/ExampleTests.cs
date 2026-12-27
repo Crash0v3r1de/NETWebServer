@@ -1,3 +1,4 @@
+using System.Net.Quic;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using NETWebServer.Http.Features.Tests;
@@ -6,7 +7,7 @@ using NETWebServer.Server;
 
 namespace NETWebServer.Docs.Tests;
 
-/// <summary>Every configuration in the documentation must be one that the server accepts. Left out are those with a line "...", and on Linux those with paths of Windows.</summary>
+/// <summary>Every configuration in the documentation must be one that the server accepts. Left out are those with a line "...", and those that this system cannot run.</summary>
 public sealed partial class ExampleTests : IDisposable
 {
     // Where an example without "http {" may belong. "#" stands for the example.
@@ -50,7 +51,7 @@ public sealed partial class ExampleTests : IDisposable
         int count = 0;
         foreach (Page page in Page.All())
         {
-            foreach ((int line, string text) in page.Code("nginx").Where(c => !c.Text.Contains("\n...\n", StringComparison.Ordinal) && (OperatingSystem.IsWindows() || !c.Text.Contains("C:/", StringComparison.Ordinal))))
+            foreach ((int line, string text) in page.Code("nginx").Where(c => CanBeTried(c.Text)))
             {
                 count++;
                 string example = Example(text);
@@ -66,6 +67,11 @@ public sealed partial class ExampleTests : IDisposable
         Assert.True(count > 40, "the examples were not found");
         Assert.True(refused.Count == 0, string.Join('\n', refused));
     }
+
+    private static bool CanBeTried(string text) =>
+        !text.Contains("\n...\n", StringComparison.Ordinal)
+        && (OperatingSystem.IsWindows() || !text.Contains("C:/", StringComparison.Ordinal))
+        && (QuicListener.IsSupported || !text.Contains(" quic;", StringComparison.Ordinal));
 
     private string Example(string text)
     {

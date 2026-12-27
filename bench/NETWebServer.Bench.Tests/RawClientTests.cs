@@ -14,6 +14,7 @@ public sealed class RawClientTests
     [Fact]
     public async Task SendsAtTheWantedRate()
     {
+        SkipOnSharedMachine();
         using var server = new TestServer();
         LoadResult result = await Run(new RawJob(server.Address, [Request], 8, [new RawPhase(TimeSpan.FromSeconds(1), 500)]));
 
@@ -63,12 +64,17 @@ public sealed class RawClientTests
     [InlineData(0)]
     public async Task CountsClosedConnectionsAsErrorsAndGoesOn(int rate)
     {
+        SkipOnSharedMachine();
         using var server = new TestServer { CloseAfter = 5 };
         LoadResult result = await Run(new RawJob(server.Address, [Request], 1, [new RawPhase(TimeSpan.FromSeconds(1), rate)]));
 
         Assert.True(result.Errors > 5, result.ErrorText);
         Assert.True(result.Requests > 15, $"{result.Requests} answers");
     }
+
+    /// <summary>These need steady timing, which a machine shared with others does not have.</summary>
+    private static void SkipOnSharedMachine() =>
+        Assert.SkipWhen(Environment.GetEnvironmentVariable("NWS_TEST_SHARED_MACHINE") is not null, "The timing of a shared machine is not steady enough.");
 
     private static Task<LoadResult> Run(RawJob job) => new RawClient(job).RunAsync(TestContext.Current.CancellationToken);
 

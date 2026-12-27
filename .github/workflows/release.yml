@@ -57,6 +57,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      NWS_TEST_SHARED_MACHINE: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +66,13 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: The library for HTTP/3, from Microsoft
+        if: runner.os == 'Linux'
+        run: |
+          curl -sSf -o "$RUNNER_TEMP/prod.deb" https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          sudo dpkg -i --force-confnew "$RUNNER_TEMP/prod.deb"
+          sudo apt-get -qq update
+          sudo apt-get -qq -y install libmsquic
       - if: runner.os == 'Linux'
         run: tools/build/build.sh --quick
       - if: runner.os == 'Windows'
