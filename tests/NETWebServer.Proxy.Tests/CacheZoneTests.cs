@@ -11,10 +11,11 @@ public sealed class CacheZoneTests : IDisposable
 {
     private readonly string _folder = Path.Combine(Directory.CreateTempSubdirectory("nws-cache-").FullName, "zone");
     private readonly LogPump _logs = new();
+    private readonly TextOutput _text = new();
     private readonly MemoryBudget _budget = new(256 << 20);
     private readonly ErrorLog _log;
 
-    public CacheZoneTests() => _log = new ErrorLog(_logs.Open(new NoOutput(), LogOverflow.Wait, immediate: true), LogLevel.Info);
+    public CacheZoneTests() => _log = new ErrorLog(_logs.Open(_text, LogOverflow.Wait, immediate: true), LogLevel.Info);
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -36,14 +37,14 @@ public sealed class CacheZoneTests : IDisposable
         return zone;
     }
 
-    private static async Task<bool> StoreAsync(CacheZone zone, string key, byte[] body, string tags = "", Freshness? freshness = null, Flight? flight = null)
+    private async Task<bool> StoreAsync(CacheZone zone, string key, byte[] body, string tags = "", Freshness? freshness = null, Flight? flight = null)
     {
         byte[] text = Encoding.ASCII.GetBytes(key);
         var response = new StoredResponse { Status = 200, Key = text, ContentType = "text/plain"u8.ToArray(), Headers = "X-A: 1\r\n"u8.ToArray(), Tags = Encoding.ASCII.GetBytes(tags) };
         using CacheFill fill = zone.TryFill(CacheKey.Of(text), response, freshness ?? Minute, body.Length)!;
         for (int i = 0; i < body.Length; i += 10_000)
         {
-            Assert.True(await fill.TryAddAsync(body.AsMemory(i, Math.Min(10_000, body.Length - i))));
+            Assert.True(await fill.TryAddAsync(body.AsMemory(i, Math.Min(10_000, body.Length - i))), _text.ToString());
         }
 
         return await zone.CommitAsync(fill, flight);
@@ -364,12 +365,27 @@ public sealed class CacheZoneTests : IDisposable
         }
     }
 
-    private sealed class NoOutput : LogOutput
+    /// <summary>Keeps the messages, so a failed test can show them.</summary>
+    private sealed class TextOutput : LogOutput
     {
-        public override string Name => "none";
+        private readonly StringBuilder _all = new();
+
+        public override string Name => "text";
 
         public override void Write(ReadOnlySpan<byte> bytes)
         {
+            lock (_all)
+            {
+                _all.Append(Encoding.UTF8.GetString(bytes));
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_all)
+            {
+                return _all.ToString();
+            }
         }
     }
 }
