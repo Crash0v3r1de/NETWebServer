@@ -37,8 +37,9 @@ internal sealed class ZoneFiles(string folder, string levels)
         {
             return Open();
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException)
         {
+            // On Linux it is the file that was not found, if somebody else creates the folder at this moment.
             CreateFolder(Path.GetDirectoryName(path)!);
             return Open();
         }

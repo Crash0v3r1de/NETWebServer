@@ -325,6 +325,28 @@ public sealed class CacheZoneTests : IDisposable
         Assert.All(all, b => Assert.Equal(100, b.Length));
     }
 
+    /// <summary>The first responses of a folder create it, and must not fail because another one was faster.</summary>
+    [Fact]
+    public async Task New_folders_can_be_created_at_once()
+    {
+        const int Threads = 4;
+        using var start = new Barrier(Threads);
+        Task[] all = [.. Enumerable.Range(0, Threads).Select(n => Task.Factory.StartNew(
+            () =>
+            {
+                for (int i = 0; i < 2000; i++)
+                {
+                    string path = Path.Combine(_folder, $"{i}", "a", $"{n}");
+                    Assert.True(start.SignalAndWait(30_000));
+                    ZoneFiles.Create(path, 0).Dispose();
+                }
+            },
+            TestContext.Current.CancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default))];
+        await Task.WhenAll(all);
+    }
+
     [Fact]
     public async Task Every_operation_at_once()
     {

@@ -156,7 +156,12 @@ public sealed class GrpcTests : ProxyTest
     {
         await using var backend = new Http2Backend(async c =>
         {
-            await c.Head([":status: 200"]);
+            // An answer that has begun can only be cut off, so the large call gets none before its end.
+            if (c.Header(":path") == "/quiet")
+            {
+                await c.Head([":status: 200"]);
+            }
+
             await c.ReadBodyAsync();
         });
         await using TestServer server = Start(backend, "grpc_read_timeout 300ms; client_max_body_size 20k;");
@@ -171,7 +176,7 @@ public sealed class GrpcTests : ProxyTest
         using HttpRequestMessage call = Call("/large", large);
         call.Headers.TransferEncodingChunked = true;
         using HttpResponseMessage refused = await client.SendAsync(call, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken);
-        Assert.True(refused.StatusCode is HttpStatusCode.RequestEntityTooLarge or HttpStatusCode.OK, refused.ToString());
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, refused.StatusCode);
     }
 
     [Theory]

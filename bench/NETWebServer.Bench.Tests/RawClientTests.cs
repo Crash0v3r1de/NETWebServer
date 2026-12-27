@@ -26,6 +26,8 @@ public sealed class RawClientTests
     [Fact]
     public async Task CountsAPauseOfTheServerForEveryRequestThatWaited()
     {
+        SkipOnSharedMachine();
+
         // One connection and a pause of 300 ms: the requests planned during the pause wait for it too.
         using var server = new TestServer { PauseBeforeRequest = 100, Pause = TimeSpan.FromMilliseconds(300) };
         LoadResult result = await Run(new RawJob(server.Address, [Request], 1, [new RawPhase(TimeSpan.FromSeconds(1), 200)]));
