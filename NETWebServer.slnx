@@ -45,6 +45,7 @@
     <Project Path="tests/NETWebServer.Architecture.Tests/NETWebServer.Architecture.Tests.csproj" />
     <Project Path="tests/NETWebServer.Configuration.Tests/NETWebServer.Configuration.Tests.csproj" />
     <Project Path="tests/NETWebServer.Core.Tests/NETWebServer.Core.Tests.csproj" />
+    <Project Path="tests/NETWebServer.Docs.Tests/NETWebServer.Docs.Tests.csproj" />
     <Project Path="tests/NETWebServer.Fuzz/NETWebServer.Fuzz.csproj" />
     <Project Path="tests/NETWebServer.Http.Features.Tests/NETWebServer.Http.Features.Tests.csproj" />
     <Project Path="tests/NETWebServer.Http.Server.Tests/NETWebServer.Http.Server.Tests.csproj" />

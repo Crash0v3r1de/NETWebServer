@@ -62,7 +62,7 @@ auth_basic_user_file users.txt;
 
 ```nginx
 auth_api_key      "orders";                 # from the header X-API-Key
-auth_api_key      "orders" key=$arg_key;    # or from any variable
+# auth_api_key    "orders" key=$arg_key;    # or from any variable
 auth_api_key_file api-keys.txt;
 ```
 

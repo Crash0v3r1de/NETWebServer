@@ -25,7 +25,7 @@ A subject is one program for one engine, named `nws-bench-<name>`.
 
 **`subject.conf`,** read by `SubjectSettings`. The runner writes it, with the same limits for every subject:
 
-```nginx
+```text
 listen 127.0.0.1:18080;
 form bare;                  # or integrated
 processors 4;               # 0 is all

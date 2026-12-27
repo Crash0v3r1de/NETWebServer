@@ -42,9 +42,9 @@ Before PHP is asked, the server checks `SCRIPT_FILENAME` itself. The answer is 4
 ## Python and others
 
 ```nginx
-location / { uwsgi_pass 127.0.0.1:3031; }       # uWSGI, or gunicorn --protocol uwsgi
-location / { scgi_pass  127.0.0.1:4000; }
-location / { proxy_pass http://127.0.0.1:8000; } # everything that speaks HTTP
+location /one/   { uwsgi_pass 127.0.0.1:3031; }        # uWSGI, or gunicorn --protocol uwsgi
+location /two/   { scgi_pass  127.0.0.1:4000; }
+location /three/ { proxy_pass http://127.0.0.1:8000; } # everything that speaks HTTP
 ```
 
 - `suwsgi://host:port` uses TLS, with the `uwsgi_ssl_*` directives. The certificate is checked by default.
@@ -58,6 +58,7 @@ location / {
     memcached_pass 127.0.0.1:11211;
     error_page 404 502 504 = @app;      # not found: ask the application
 }
+location @app { proxy_pass http://127.0.0.1:8000; }
 ```
 
 The server only reads. The application writes the values, under the key as nginx makes it: spaces, control characters and `%` are escaped. Only a key of more than 250 bytes, which memcached does not accept, becomes `sha256-` and the hash of the key before escaping.
